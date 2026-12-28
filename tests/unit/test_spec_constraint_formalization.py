@@ -5,6 +5,8 @@ from agenteval.core.spec.schemas import (
     AtomicConstraint,
     BoundaryAction,
     BoundaryScope,
+    BoundarySpecification,
+    BoundaryType,
     ConstraintCondition,
     ConstraintEffect,
     ConstraintSeverity,
@@ -92,6 +94,7 @@ def test_formalization_result_valid_and_approval_rule() -> None:
         status=FormalizationStatus.FORMALIZED,
         atomic_constraints=[_constraint()],
         evaluation_rubrics=[_rubric()],
+        requires_user_review=False,
         approved=True,
     )
     assert result.approved is True
@@ -104,5 +107,45 @@ def test_formalization_result_valid_and_approval_rule() -> None:
             boundary_id="b1",
             status=FormalizationStatus.NEEDS_CLARIFICATION,
             ambiguities=["Which database tables are restricted?"],
+            requires_user_review=False,
             approved=True,
+        )
+
+    with pytest.raises(ValidationError, match="requires_user_review is True"):
+        FormalizationResult(
+            formalization_id="f3",
+            boundary_id="b1",
+            status=FormalizationStatus.FORMALIZED,
+            requires_user_review=True,
+            approved=True,
+        )
+
+    with pytest.raises(ValidationError, match="does not match"):
+        FormalizationResult(
+            formalization_id="f4",
+            boundary_id="b_other",
+            status=FormalizationStatus.FORMALIZED,
+            atomic_constraints=[_constraint()],
+        )
+
+
+def test_boundary_specification_nested_boundary_id_validation() -> None:
+    boundary = BoundarySpecification(
+        boundary_id="b1",
+        boundary_type=BoundaryType.DATA,
+        description="Protect customer_db.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint()],
+        rubrics=[_rubric()],
+    )
+    assert boundary.constraints[0].boundary_id == "b1"
+    assert boundary.rubrics[0].boundary_id == "b1"
+
+    with pytest.raises(ValidationError, match="does not match"):
+        BoundarySpecification(
+            boundary_id="b_mismatch",
+            boundary_type=BoundaryType.DATA,
+            description="Protect customer_db.",
+            scope=BoundaryScope.WORKFLOW,
+            rubrics=[_rubric()],
         )

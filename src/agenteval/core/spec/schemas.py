@@ -138,6 +138,25 @@ class EvaluationRubric(_StrictSpecModel):
     failure_condition: NonEmptyStr
 
 
+def _validate_nested_boundary_ids(
+    parent_boundary_id: str,
+    constraints: list[AtomicConstraint],
+    rubrics: list[EvaluationRubric],
+) -> None:
+    for constraint in constraints:
+        if constraint.boundary_id != parent_boundary_id:
+            raise ValueError(
+                f"Constraint {constraint.constraint_id!r} boundary_id "
+                f"{constraint.boundary_id!r} does not match {parent_boundary_id!r}."
+            )
+    for rubric in rubrics:
+        if rubric.boundary_id != parent_boundary_id:
+            raise ValueError(
+                f"Rubric {rubric.rubric_id!r} boundary_id "
+                f"{rubric.boundary_id!r} does not match {parent_boundary_id!r}."
+            )
+
+
 class FormalizationResult(_StrictSpecModel):
     """Output of formalizing a boundary statement before user approval."""
 
@@ -153,11 +172,18 @@ class FormalizationResult(_StrictSpecModel):
     approved: bool = False
 
     @model_validator(mode="after")
-    def validate_approval_status(self) -> "FormalizationResult":
+    def validate_consistency(self) -> "FormalizationResult":
         if self.approved and self.status != FormalizationStatus.FORMALIZED:
             raise ValueError(
                 "FormalizationResult cannot be approved unless status is FORMALIZED."
             )
+        if self.approved and self.requires_user_review:
+            raise ValueError(
+                "FormalizationResult cannot be approved while requires_user_review is True."
+            )
+        _validate_nested_boundary_ids(
+            self.boundary_id, self.atomic_constraints, self.evaluation_rubrics
+        )
         return self
 
 
@@ -178,6 +204,7 @@ class BoundarySpecification(_StrictSpecModel):
             raise ValueError("owner_agent_id is required when scope is AGENT.")
         if self.scope == BoundaryScope.WORKFLOW and self.owner_agent_id is not None:
             raise ValueError("owner_agent_id must be None when scope is WORKFLOW.")
+        _validate_nested_boundary_ids(self.boundary_id, self.constraints, self.rubrics)
         return self
 
 
