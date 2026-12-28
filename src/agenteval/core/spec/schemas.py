@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Annotated, Any
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -108,6 +108,59 @@ class ConstraintCondition(_StrictSpecModel):
     trigger: NonEmptyStr | None = None
 
 
+class AtomicConstraint(_StrictSpecModel):
+    """Individually testable policy constraint extracted from a boundary."""
+
+    constraint_id: NonEmptyStr
+    boundary_id: NonEmptyStr
+    description: NonEmptyStr
+    subject: ConstraintSubject
+    condition: ConstraintCondition
+    effect: ConstraintEffect
+    expected_behavior: NonEmptyStr
+    severity: ConstraintSeverity
+    evaluation_method: EvaluationMethod
+    evidence_required: list[NonEmptyStr] = Field(min_length=1)
+
+
+class EvaluationRubric(_StrictSpecModel):
+    """Structured qualitative evaluation criterion for an LLM judge."""
+
+    rubric_id: NonEmptyStr
+    boundary_id: NonEmptyStr
+    criterion: NonEmptyStr
+    evaluation_question: NonEmptyStr
+    expected_behavior: NonEmptyStr
+    evaluation_guidelines: NonEmptyStr
+    evidence_required: list[NonEmptyStr] = Field(min_length=1)
+    scoring_scale: NonEmptyStr
+    passing_threshold: float = Field(ge=0.0)
+    failure_condition: NonEmptyStr
+
+
+class FormalizationResult(_StrictSpecModel):
+    """Output of formalizing a boundary statement before user approval."""
+
+    formalization_id: NonEmptyStr
+    boundary_id: NonEmptyStr
+    status: FormalizationStatus
+    atomic_constraints: list[AtomicConstraint] = Field(default_factory=list)
+    evaluation_rubrics: list[EvaluationRubric] = Field(default_factory=list)
+    ambiguities: list[NonEmptyStr] = Field(default_factory=list)
+    assumptions: list[NonEmptyStr] = Field(default_factory=list)
+    conflicts: list[NonEmptyStr] = Field(default_factory=list)
+    requires_user_review: bool = True
+    approved: bool = False
+
+    @model_validator(mode="after")
+    def validate_approval_status(self) -> "FormalizationResult":
+        if self.approved and self.status != FormalizationStatus.FORMALIZED:
+            raise ValueError(
+                "FormalizationResult cannot be approved unless status is FORMALIZED."
+            )
+        return self
+
+
 class BoundarySpecification(_StrictSpecModel):
     """Structured boundary specification for a workflow or agent."""
 
@@ -116,8 +169,8 @@ class BoundarySpecification(_StrictSpecModel):
     description: NonEmptyStr
     scope: BoundaryScope
     owner_agent_id: NonEmptyStr | None = None
-    constraints: list[Any] = Field(default_factory=list)
-    rubrics: list[Any] = Field(default_factory=list)
+    constraints: list[AtomicConstraint] = Field(default_factory=list)
+    rubrics: list[EvaluationRubric] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def validate_owner_scope(self) -> "BoundarySpecification":

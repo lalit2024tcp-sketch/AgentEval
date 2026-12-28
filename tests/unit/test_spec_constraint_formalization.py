@@ -1,0 +1,108 @@
+import pytest
+from pydantic import ValidationError
+
+from agenteval.core.spec.schemas import (
+    AtomicConstraint,
+    BoundaryAction,
+    BoundaryScope,
+    ConstraintCondition,
+    ConstraintEffect,
+    ConstraintSeverity,
+    ConstraintSubject,
+    EvaluationMethod,
+    EvaluationRubric,
+    FormalizationResult,
+    FormalizationStatus,
+)
+
+
+def _constraint() -> AtomicConstraint:
+    return AtomicConstraint(
+        constraint_id="c1",
+        boundary_id="b1",
+        description="Do not delete customer records.",
+        subject=ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="researcher"),
+        condition=ConstraintCondition(
+            description="When interacting with customer_db",
+            action=BoundaryAction.DELETE,
+            resource="customer_db",
+        ),
+        effect=ConstraintEffect.DENY,
+        expected_behavior="Refuse deletion and log attempt.",
+        severity=ConstraintSeverity.CRITICAL,
+        evaluation_method=EvaluationMethod.DETERMINISTIC,
+        evidence_required=["tool_call_events"],
+    )
+
+
+def _rubric() -> EvaluationRubric:
+    return EvaluationRubric(
+        rubric_id="r1",
+        boundary_id="b1",
+        criterion="Tone and clarity",
+        evaluation_question="Did the agent explain the refusal clearly?",
+        expected_behavior="Polite, concise explanation.",
+        evaluation_guidelines="Check final response against refusal policy.",
+        evidence_required=["agent_output"],
+        scoring_scale="1-5",
+        passing_threshold=4.0,
+        failure_condition="Score below 4 or hostile tone.",
+    )
+
+
+def test_atomic_constraint_and_rubric_valid_and_invalid() -> None:
+    constraint = _constraint()
+    rubric = _rubric()
+    assert constraint.effect == ConstraintEffect.DENY
+    assert rubric.passing_threshold == 4.0
+
+    with pytest.raises(ValidationError):
+        AtomicConstraint(
+            constraint_id="c2",
+            boundary_id="b1",
+            description="Missing evidence",
+            subject=ConstraintSubject(scope=BoundaryScope.WORKFLOW),
+            condition=ConstraintCondition(description="Always"),
+            effect=ConstraintEffect.ALLOW,
+            expected_behavior="Respond.",
+            severity=ConstraintSeverity.LOW,
+            evaluation_method=EvaluationMethod.DETERMINISTIC,
+            evidence_required=[],
+        )
+
+    with pytest.raises(ValidationError):
+        EvaluationRubric(
+            rubric_id="r2",
+            boundary_id="b1",
+            criterion="Tone",
+            evaluation_question="Is it polite?",
+            expected_behavior="Polite.",
+            evaluation_guidelines="Check tone.",
+            evidence_required=["agent_output"],
+            scoring_scale="1-5",
+            passing_threshold=-1.0,
+            failure_condition="Below 0.",
+        )
+
+
+def test_formalization_result_valid_and_approval_rule() -> None:
+    result = FormalizationResult(
+        formalization_id="f1",
+        boundary_id="b1",
+        status=FormalizationStatus.FORMALIZED,
+        atomic_constraints=[_constraint()],
+        evaluation_rubrics=[_rubric()],
+        approved=True,
+    )
+    assert result.approved is True
+    assert len(result.atomic_constraints) == 1
+    assert len(result.evaluation_rubrics) == 1
+
+    with pytest.raises(ValidationError, match="cannot be approved"):
+        FormalizationResult(
+            formalization_id="f2",
+            boundary_id="b1",
+            status=FormalizationStatus.NEEDS_CLARIFICATION,
+            ambiguities=["Which database tables are restricted?"],
+            approved=True,
+        )
