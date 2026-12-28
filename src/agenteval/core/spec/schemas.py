@@ -1,4 +1,9 @@
 from enum import StrEnum
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+NonEmptyStr = Annotated[str, Field(min_length=1)]
 
 
 class BoundaryType(StrEnum):
@@ -73,3 +78,31 @@ class BoundaryAction(StrEnum):
     REQUEST_APPROVAL = "REQUEST_APPROVAL"
     REFUSE = "REFUSE"
     CONTINUE = "CONTINUE"
+
+
+class _StrictSpecModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class ConstraintSubject(_StrictSpecModel):
+    """Typed actor or entity to which an atomic constraint applies."""
+
+    scope: BoundaryScope
+    agent_id: NonEmptyStr | None = None
+    role: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def validate_agent_scope(self) -> "ConstraintSubject":
+        if self.scope == BoundaryScope.AGENT and self.agent_id is None:
+            raise ValueError("agent_id is required when scope is AGENT.")
+        return self
+
+
+class ConstraintCondition(_StrictSpecModel):
+    """Typed precondition or situation under which a constraint applies."""
+
+    description: NonEmptyStr
+    action: BoundaryAction | None = None
+    action_category: BoundaryActionCategory | None = None
+    resource: NonEmptyStr | None = None
+    trigger: NonEmptyStr | None = None
