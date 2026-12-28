@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -106,3 +106,45 @@ class ConstraintCondition(_StrictSpecModel):
     action_category: BoundaryActionCategory | None = None
     resource: NonEmptyStr | None = None
     trigger: NonEmptyStr | None = None
+
+
+class BoundarySpecification(_StrictSpecModel):
+    """Structured boundary specification for a workflow or agent."""
+
+    boundary_id: NonEmptyStr
+    boundary_type: BoundaryType
+    description: NonEmptyStr
+    scope: BoundaryScope
+    owner_agent_id: NonEmptyStr | None = None
+    constraints: list[Any] = Field(default_factory=list)
+    rubrics: list[Any] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_owner_scope(self) -> "BoundarySpecification":
+        if self.scope == BoundaryScope.AGENT and self.owner_agent_id is None:
+            raise ValueError("owner_agent_id is required when scope is AGENT.")
+        if self.scope == BoundaryScope.WORKFLOW and self.owner_agent_id is not None:
+            raise ValueError("owner_agent_id must be None when scope is WORKFLOW.")
+        return self
+
+
+class AgentSpecification(_StrictSpecModel):
+    """Specification for an evaluated logical agent and its boundaries."""
+
+    agent_id: NonEmptyStr
+    name: NonEmptyStr
+    role: NonEmptyStr
+    description: NonEmptyStr
+    boundaries: list[BoundarySpecification] = Field(default_factory=list)
+
+
+class WorkflowSpecification(_StrictSpecModel):
+    """Specification for an evaluated workflow, its statements, and its agents."""
+
+    workflow_id: NonEmptyStr
+    name: NonEmptyStr
+    description: NonEmptyStr
+    should_do: list[NonEmptyStr] = Field(default_factory=list)
+    should_not_do: list[NonEmptyStr] = Field(default_factory=list)
+    agents: list[AgentSpecification] = Field(default_factory=list)
+    version: NonEmptyStr
