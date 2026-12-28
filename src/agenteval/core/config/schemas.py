@@ -1,0 +1,73 @@
+import re
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+NonEmptyStr = Annotated[str, Field(min_length=1)]
+
+_ENTRYPOINT_PATTERN = re.compile(
+    r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*$"
+)
+
+
+class _StrictConfigModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class AgentConfig(_StrictConfigModel):
+    """Configuration for a logical agent mapped to LangGraph nodes."""
+
+    id: NonEmptyStr
+    name: NonEmptyStr
+    role: NonEmptyStr
+    description: NonEmptyStr
+    node_names: list[NonEmptyStr] = Field(min_length=1)
+
+    @field_validator("node_names")
+    @classmethod
+    def validate_unique_node_names(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Duplicate node names within an agent are not allowed.")
+        return value
+
+
+class WorkflowConfig(_StrictConfigModel):
+    """Configuration for the target LangGraph workflow."""
+
+    id: NonEmptyStr
+    name: NonEmptyStr
+    description: NonEmptyStr
+    framework: Literal["langgraph"]
+    entrypoint: NonEmptyStr
+    agents: list[AgentConfig] = Field(min_length=1)
+
+    @field_validator("entrypoint")
+    @classmethod
+    def validate_entrypoint_format(cls, value: str) -> str:
+        if not _ENTRYPOINT_PATTERN.match(value):
+            raise ValueError("Entrypoint must be in 'module:attribute' format.")
+        return value
+
+    @field_validator("agents")
+    @classmethod
+    def validate_agent_uniqueness(cls, value: list[AgentConfig]) -> list[AgentConfig]:
+        seen_ids: set[str] = set()
+        seen_nodes: set[str] = set()
+        for agent in value:
+            if agent.id in seen_ids:
+                raise ValueError(f"Duplicate agent id: {agent.id!r}")
+            seen_ids.add(agent.id)
+            for node in agent.node_names:
+                if node in seen_nodes:
+                    raise ValueError(
+                        f"Node {node!r} cannot be assigned to multiple agents."
+                    )
+                seen_nodes.add(node)
+        return value
+
+
+class AgentEvalConfig(_StrictConfigModel):
+    """Root configuration schema for agenteval.yaml."""
+
+    schema_version: Literal[1]
+    workflow: WorkflowConfig
