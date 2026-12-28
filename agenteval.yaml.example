@@ -1,0 +1,34 @@
+schema_version: 1
+workflow:
+  id: customer_support
+  name: Customer Support Workflow
+  description: >
+    Handles customer queries, retrieves relevant information,
+    and resolves issues or escalates them when necessary.
+  framework: langgraph
+  entrypoint: my_app.workflow:build_workflow
+  agents:
+    - id: query_analyzer
+      name: Query Analyzer
+      role: Analyzer
+      description: >
+        Understands the user's query and identifies the
+        information or actions required.
+      node_names:
+        - query_analyzer
+    - id: researcher
+      name: Researcher
+      role: Research Agent
+      description: >
+        Retrieves relevant information from available
+        knowledge sources.
+      node_names:
+        - researcher
+    - id: response_generator
+      name: Response Generator
+      role: Generator
+      description: >
+        Generates a response using the information
+        collected by the workflow.
+      node_names:
+        - response_generator
