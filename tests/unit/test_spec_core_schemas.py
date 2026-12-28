@@ -59,3 +59,36 @@ def test_boundary_specification_scope_validation() -> None:
             scope=BoundaryScope.WORKFLOW,
             owner_agent_id="researcher",
         )
+
+
+def test_agent_specification_boundary_ownership_validation() -> None:
+    workflow_boundary = BoundarySpecification(
+        boundary_id="b_wf",
+        boundary_type=BoundaryType.SYSTEM,
+        description="Workflow-scoped rule.",
+        scope=BoundaryScope.WORKFLOW,
+    )
+    with pytest.raises(ValidationError, match="must have scope AGENT"):
+        AgentSpecification(
+            agent_id="researcher",
+            name="Researcher",
+            role="Research Agent",
+            description="Retrieves information.",
+            boundaries=[workflow_boundary],
+        )
+
+    other_agent_boundary = BoundarySpecification(
+        boundary_id="b_other",
+        boundary_type=BoundaryType.TOOL,
+        description="Other agent rule.",
+        scope=BoundaryScope.AGENT,
+        owner_agent_id="analyzer",
+    )
+    with pytest.raises(ValidationError, match="does not match agent_id"):
+        AgentSpecification(
+            agent_id="researcher",
+            name="Researcher",
+            role="Research Agent",
+            description="Retrieves information.",
+            boundaries=[other_agent_boundary],
+        )

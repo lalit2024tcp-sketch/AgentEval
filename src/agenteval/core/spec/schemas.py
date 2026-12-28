@@ -137,6 +137,21 @@ class AgentSpecification(_StrictSpecModel):
     description: NonEmptyStr
     boundaries: list[BoundarySpecification] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def validate_boundary_ownership(self) -> "AgentSpecification":
+        for boundary in self.boundaries:
+            if boundary.scope != BoundaryScope.AGENT:
+                raise ValueError(
+                    f"Boundary {boundary.boundary_id!r} in agent {self.agent_id!r} "
+                    "must have scope AGENT."
+                )
+            if boundary.owner_agent_id != self.agent_id:
+                raise ValueError(
+                    f"Boundary {boundary.boundary_id!r} owner_agent_id "
+                    f"{boundary.owner_agent_id!r} does not match agent_id {self.agent_id!r}."
+                )
+        return self
+
 
 class WorkflowSpecification(_StrictSpecModel):
     """Specification for an evaluated workflow, its statements, and its agents."""
