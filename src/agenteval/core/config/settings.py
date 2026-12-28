@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     )
 
     groq_api_key: SecretStr | None = None
+    log_level: str = "INFO"
 
 
 @lru_cache(maxsize=1)
