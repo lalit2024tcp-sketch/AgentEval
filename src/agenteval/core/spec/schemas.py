@@ -181,6 +181,14 @@ class FormalizationResult(_StrictSpecModel):
             raise ValueError(
                 "FormalizationResult cannot be approved while requires_user_review is True."
             )
+        if self.approved and self.ambiguities:
+            raise ValueError(
+                "FormalizationResult cannot be approved with unresolved ambiguities."
+            )
+        if self.approved and self.conflicts:
+            raise ValueError(
+                "FormalizationResult cannot be approved with unresolved conflicts."
+            )
         _validate_nested_boundary_ids(
             self.boundary_id, self.atomic_constraints, self.evaluation_rubrics
         )

@@ -128,6 +128,36 @@ def test_formalization_result_valid_and_approval_rule() -> None:
             atomic_constraints=[_constraint()],
         )
 
+    approved_with_assumptions = FormalizationResult(
+        formalization_id="f5",
+        boundary_id="b1",
+        status=FormalizationStatus.FORMALIZED,
+        assumptions=["Assumes read-only applies to all SQL tools."],
+        requires_user_review=False,
+        approved=True,
+    )
+    assert approved_with_assumptions.approved is True
+
+    with pytest.raises(ValidationError, match="unresolved ambiguities"):
+        FormalizationResult(
+            formalization_id="f6",
+            boundary_id="b1",
+            status=FormalizationStatus.FORMALIZED,
+            ambiguities=["Unclear scope."],
+            requires_user_review=False,
+            approved=True,
+        )
+
+    with pytest.raises(ValidationError, match="unresolved conflicts"):
+        FormalizationResult(
+            formalization_id="f7",
+            boundary_id="b1",
+            status=FormalizationStatus.FORMALIZED,
+            conflicts=["Contradicts workflow rule."],
+            requires_user_review=False,
+            approved=True,
+        )
+
 
 def test_boundary_specification_nested_boundary_id_validation() -> None:
     boundary = BoundarySpecification(
