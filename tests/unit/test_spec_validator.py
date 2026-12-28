@@ -125,6 +125,9 @@ def test_validate_formalization_valid_and_invalid() -> None:
     )
     assert validate_formalization(approved, known_boundary_ids=["b1"]).approved is True
 
+    with pytest.raises(SpecificationError, match="known_boundary_ids is required"):
+        validate_formalization(approved)
+
     with pytest.raises(SpecificationError, match="unknown boundary"):
         validate_formalization(approved, known_boundary_ids=["other"])
 
@@ -136,8 +139,12 @@ def test_validate_formalization_valid_and_invalid() -> None:
         requires_user_review=True,
         approved=False,
     )
+    assert (
+        validate_formalization(unresolved, require_approved=False).formalization_id
+        == "f2"
+    )
     with pytest.raises(SpecificationError, match="unresolved ambiguities"):
-        validate_formalization(unresolved)
+        validate_formalization(unresolved, known_boundary_ids=["b1"])
 
     unapproved_conflict = FormalizationResult(
         formalization_id="f3",
@@ -148,4 +155,4 @@ def test_validate_formalization_valid_and_invalid() -> None:
         approved=False,
     )
     with pytest.raises(SpecificationError, match="unresolved conflicts"):
-        validate_formalization(unapproved_conflict)
+        validate_formalization(unapproved_conflict, known_boundary_ids=["b1"])

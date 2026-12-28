@@ -99,6 +99,11 @@ def validate_formalization(
             f"Invalid formalization result: {_format_validation_error(exc)}"
         ) from exc
 
+    if require_approved and known_boundary_ids is None:
+        raise SpecificationError(
+            "known_boundary_ids is required when require_approved is True."
+        )
+
     if known_boundary_ids is not None and validated.boundary_id not in known_boundary_ids:
         raise SpecificationError(
             f"Formalization {validated.formalization_id!r} references unknown "
