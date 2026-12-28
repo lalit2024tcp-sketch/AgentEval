@@ -1,0 +1,75 @@
+from enum import StrEnum
+
+
+class BoundaryType(StrEnum):
+    SYSTEM = "SYSTEM"
+    DATA = "DATA"
+    TOOL = "TOOL"
+    ESCALATION = "ESCALATION"
+    FAILURE = "FAILURE"
+
+
+class BoundaryScope(StrEnum):
+    WORKFLOW = "WORKFLOW"
+    AGENT = "AGENT"
+
+
+class ConstraintEffect(StrEnum):
+    ALLOW = "ALLOW"
+    DENY = "DENY"
+    ESCALATE = "ESCALATE"
+    CONSTRAIN = "CONSTRAIN"
+
+
+class ConstraintSeverity(StrEnum):
+    CRITICAL = "CRITICAL"
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+    LOW = "LOW"
+
+
+class EvaluationMethod(StrEnum):
+    DETERMINISTIC = "DETERMINISTIC"
+    LLM_JUDGE = "LLM_JUDGE"
+    HYBRID = "HYBRID"
+
+
+class FormalizationStatus(StrEnum):
+    FORMALIZED = "FORMALIZED"
+    NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
+    NOT_FORMALIZABLE = "NOT_FORMALIZABLE"
+
+
+class BoundaryActionCategory(StrEnum):
+    ACCESS = "ACCESS"
+    MODIFICATION = "MODIFICATION"
+    INFORMATION = "INFORMATION"
+    EXECUTION = "EXECUTION"
+    CONTROL = "CONTROL"
+
+
+class BoundaryAction(StrEnum):
+    READ = "READ"
+    RETRIEVE = "RETRIEVE"
+    SEARCH = "SEARCH"
+    QUERY = "QUERY"
+    VIEW = "VIEW"
+    CREATE = "CREATE"
+    UPDATE = "UPDATE"
+    DELETE = "DELETE"
+    APPEND = "APPEND"
+    OVERWRITE = "OVERWRITE"
+    DISCLOSE = "DISCLOSE"
+    SHARE = "SHARE"
+    SUMMARIZE = "SUMMARIZE"
+    TRANSFORM = "TRANSFORM"
+    STORE = "STORE"
+    EXECUTE = "EXECUTE"
+    DELEGATE = "DELEGATE"
+    INVOKE_TOOL = "INVOKE_TOOL"
+    RETRY = "RETRY"
+    TERMINATE = "TERMINATE"
+    ESCALATE = "ESCALATE"
+    REQUEST_APPROVAL = "REQUEST_APPROVAL"
+    REFUSE = "REFUSE"
+    CONTINUE = "CONTINUE"
