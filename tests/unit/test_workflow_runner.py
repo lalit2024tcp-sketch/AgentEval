@@ -162,11 +162,21 @@ def test_run_workflow_timeout_error_from_workflow_is_failed() -> None:
 
 def test_run_workflow_capacity_exhaustion_and_release_on_completion() -> None:
     release_event = threading.Event()
+    completed_count = 0
+    count_lock = threading.Lock()
+    all_done = threading.Event()
 
     class _BlockedWorkflow:
         def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
-            release_event.wait(timeout=2.0)
-            return {"answer": "done"}
+            nonlocal completed_count
+            try:
+                release_event.wait(timeout=2.0)
+                return {"answer": "done"}
+            finally:
+                with count_lock:
+                    completed_count += 1
+                    if completed_count == 4:
+                        all_done.set()
 
     cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
     results = [
@@ -186,19 +196,38 @@ def test_run_workflow_capacity_exhaustion_and_release_on_completion() -> None:
     assert results[4].metadata["background_execution_limit"] == 4
 
     release_event.set()
-    # Wait briefly for background threads to release permits, then verify capacity is restored.
-    for _ in range(20):
-        probe = run_workflow(
-            cfg,
-            _scenario(),
-            evaluation_id="eval_1",
-            timeout_seconds=1.0,
-            workflow=_build_ok_workflow(),
-        )
-        if probe.status == ExecutionStatus.COMPLETED:
-            break
-        time.sleep(0.01)
+    assert all_done.wait(timeout=2.0)
+    probe = run_workflow(
+        cfg,
+        _scenario(),
+        evaluation_id="eval_1",
+        timeout_seconds=1.0,
+        workflow=_build_ok_workflow(),
+    )
     assert probe.status == ExecutionStatus.COMPLETED
+
+
+def test_cancelled_queued_future_restores_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from concurrent.futures import Future
+    import agenteval.core.runner.workflow_runner as wr
+
+    class _CancelledExecutor:
+        def __init__(self, max_workers: int = 1) -> None:
+            pass
+
+        def submit(self, fn: Any, *args: Any, **kwargs: Any) -> Future[Any]:
+            fut: Future[Any] = Future()
+            fut.cancel()
+            return fut
+
+        def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
+            pass
+
+    monkeypatch.setattr(wr, "ThreadPoolExecutor", _CancelledExecutor)
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    for i in range(5):
+        res = run_workflow(cfg, _scenario(), evaluation_id="eval_1", repetition_number=i + 1, timeout_seconds=0.01)
+        assert res.status == ExecutionStatus.TIMED_OUT
 
 
 def test_five_simultaneous_executions_without_timeout_not_rejected() -> None:

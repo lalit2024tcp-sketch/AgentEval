@@ -30,8 +30,9 @@ def run_workflow(
 
     - ``timeout_seconds`` is a **soft timeout**: the runner stops waiting and returns
       ``TIMED_OUT``, while the underlying workflow may continue running.
-    - Bounded execution capacity prevents unbounded background threads from repeated
-      timeouts; when capacity is exhausted, ``FAILED`` is returned immediately.
+    - Bounded execution capacity applies to concurrent timeout-enabled executions
+      (including those that complete within their timeout) to prevent unbounded
+      background threads from repeated timeouts; when exhausted, ``FAILED`` is returned.
     - ``allow_side_effects`` is passed in ``config["configurable"]["allow_side_effects"]``
       (default ``False``) as a cooperative workflow contract, not a technical sandbox.
     - ``None`` input fields are treated as unspecified and preserve ``initial_context``.
@@ -72,7 +73,17 @@ def run_workflow(
                 },
             )
 
-    released_by_worker = False
+    permit_released = False
+    permit_lock = threading.Lock()
+    submitted = False
+
+    def _release_once() -> None:
+        nonlocal permit_released
+        with permit_lock:
+            if not permit_released:
+                permit_released = True
+                _EXECUTION_SEMAPHORE.release()
+
     try:
         compiled = workflow if workflow is not None else load_workflow(config)
         filtered_input = {k: v for k, v in deepcopy(request.input).items() if v is not None}
@@ -92,14 +103,17 @@ def run_workflow(
                 try:
                     return compiled.invoke(state, config=invoke_config)
                 finally:
-                    _EXECUTION_SEMAPHORE.release()
+                    _release_once()
 
             executor = ThreadPoolExecutor(max_workers=1)
             future = executor.submit(_invoke_with_release)
-            released_by_worker = True
+            submitted = True
+            future.add_done_callback(lambda _: _release_once())
             done, _ = wait([future], timeout=timeout_seconds)
             if future not in done:
                 executor.shutdown(wait=False, cancel_futures=True)
+                if future.cancelled():
+                    _release_once()
                 return ExecutionResult(
                     execution_id=request.execution_id,
                     evaluation_id=request.evaluation_id,
@@ -147,5 +161,5 @@ def run_workflow(
             metadata={"allow_side_effects": allow_side_effects},
         )
     finally:
-        if acquired_bg_permit and not released_by_worker:
-            _EXECUTION_SEMAPHORE.release()
+        if acquired_bg_permit and not submitted:
+            _release_once()
