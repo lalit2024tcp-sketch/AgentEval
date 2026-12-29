@@ -149,7 +149,12 @@ def test_runner_cross_scenario_isolation_and_id_consistency() -> None:
     )
     assert r1[0].status == ExecutionStatus.COMPLETED
     assert r1[0].output is not None and r1[0].output["answer"] == "done:analyzed:alpha"
+    assert r1[0].scenario_id == "sc_a"
+    assert r1[0].evaluation_id == "eval_iso"
     assert [r.status for r in r2] == [ExecutionStatus.COMPLETED, ExecutionStatus.COMPLETED]
+    assert all(r.output is not None and r.output["answer"] == "done:analyzed:beta" for r in r2)
+    assert all(r.scenario_id == "sc_b" and r.evaluation_id == "eval_iso" for r in r2)
+    assert len({r.execution_id for r in (*r1, *r2)}) == 3
     for res in (*r1, *r2):
         for ev in res.events:
             assert ev.execution_id == res.execution_id
@@ -174,6 +179,7 @@ def test_runner_orchestrator_soft_timeout_active_cancel_and_workflow_failure() -
             cfg, _scenario("sc_to", EvaluationScope.WORKFLOW),
             evaluation_id="eval_to", timeout_seconds=0.01, workflow=_SyncSlowWorkflow(),  # type: ignore[arg-type]
         )
+        assert started.wait(timeout=2.0)
         assert timed_out[0].status == ExecutionStatus.TIMED_OUT
         assert timed_out[0].metadata["failure_reason"] == "soft_timeout"
         assert timed_out[0].events[-1].metadata["failure_reason"] == "soft_timeout"
@@ -198,7 +204,10 @@ def test_runner_orchestrator_soft_timeout_active_cancel_and_workflow_failure() -
         )
         assert cancelled[0].status == ExecutionStatus.CANCELLED
         assert cancelled[0].metadata["failure_reason"] == "execution_cancelled"
+        assert cancelled[0].metadata["background_may_still_be_running"] is True
         assert cancelled[0].events[-1].status == ExecutionStatus.CANCELLED
+        assert cancelled[0].events[-1].metadata["failure_reason"] == "execution_cancelled"
+        assert cancelled[0].events[-1].metadata["background_may_still_be_running"] is True
     finally:
         release.set()
 
@@ -212,7 +221,10 @@ def test_runner_orchestrator_soft_timeout_active_cancel_and_workflow_failure() -
         evaluation_id="eval_fail", workflow=_FailingWorkflow(),  # type: ignore[arg-type]
     )
     assert failed[0].status == ExecutionStatus.FAILED
+    assert failed[0].error == "RuntimeError: boom"
     assert failed[0].metadata["failure_reason"] == "workflow_error"
+    assert failed[0].events[-1].metadata["error"] == "RuntimeError: boom"
+    assert failed[0].events[-1].metadata["failure_reason"] == "workflow_error"
     assert [e.event_type for e in failed[0].events] == [
         ExecutionEventType.WORKFLOW_STARTED,
         ExecutionEventType.WORKFLOW_FAILED,
