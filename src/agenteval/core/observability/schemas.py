@@ -48,7 +48,16 @@ class RedactionConfig(_StrictObservabilityModel):
 
 
 class ObservabilityReport(_StrictObservabilityModel):
-    """Summary of what was observable and what limitations apply."""
+    """Summary of what was observable and what limitations apply.
+
+    Contract notes:
+    - ``FULL`` requires known ``total_expected_operations`` and zero unobserved or
+      partially observed operations, ``uninstrumented_agents``, or ``unobserved_paths``.
+    - ``PARTIAL`` vs ``LIMITED`` thresholds are not defined by the PRD; the schema
+      only rejects ``LIMITED`` when 100% of expected operations are observed with no gaps.
+    - ``coverage_percentage`` is calculated externally; the schema validates only its
+      ``[0.0, 100.0]`` range and that ``total_expected_operations > 0`` when set.
+    """
 
     report_id: NonEmptyStr
     evaluation_id: NonEmptyStr
