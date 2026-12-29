@@ -308,9 +308,13 @@ def run_init(
     config = load_and_validate_config(config_path)
     storage = LocalStorage(project_root or config_path.parent)
 
-    if storage.manifest_path.exists() and not typer.confirm(
-        "An approved baseline already exists. Create a new version?",
-        default=False,
+    if (
+        storage.manifest_path.exists()
+        and storage.load_manifest().active_version is not None
+        and not typer.confirm(
+            "An approved baseline already exists. Create a new version?",
+            default=False,
+        )
     ):
         raise typer.Abort()
 

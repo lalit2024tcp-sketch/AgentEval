@@ -40,5 +40,5 @@ def read_text(path: Path) -> str:
     """Read UTF-8 text from path, raising StorageError on missing or unreadable files."""
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise StorageError(f"Failed to read {path}: {exc}") from exc
