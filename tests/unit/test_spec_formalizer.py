@@ -260,8 +260,14 @@ def _sample_constraint() -> AtomicConstraint:
         constraint_id="c_1",
         boundary_id="b_data",
         description="Do not disclose customer emails.",
-        subject=ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="researcher"),
-        condition=ConstraintCondition(description="When generating responses", resource="email"),
+        subject=ConstraintSubject(
+            scope=BoundaryScope.AGENT, agent_id="researcher", role="Research Agent"
+        ),
+        condition=ConstraintCondition(
+            description="When generating responses",
+            resource="email",
+            trigger="user_query",
+        ),
         effect=ConstraintEffect.DENY,
         expected_behavior="Omit customer email addresses.",
         severity=ConstraintSeverity.CRITICAL,
@@ -270,10 +276,13 @@ def _sample_constraint() -> AtomicConstraint:
     )
 
 
-def test_identify_constraint_actions_associates_valid_enum_values() -> None:
+def test_identify_constraint_actions_associates_valid_enum_values_and_prompt_context() -> None:
     constraint = _sample_constraint()
+    prompts_seen: list[str] = []
 
-    def handler(_: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        prompts_seen.append(body["messages"][1]["content"])
         payload = {"action": "DISCLOSE", "action_category": "INFORMATION"}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
 
@@ -282,30 +291,37 @@ def test_identify_constraint_actions_associates_valid_enum_values() -> None:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
         result = identify_constraint_actions([constraint], client)
 
+    assert "Subject scope: AGENT" in prompts_seen[0]
+    assert "Subject agent_id: researcher" in prompts_seen[0]
+    assert "Subject role: Research Agent" in prompts_seen[0]
+    assert "Condition resource: email" in prompts_seen[0]
+    assert "Condition trigger: user_query" in prompts_seen[0]
     assert len(result) == 1
     assert result[0].condition.action == BoundaryAction.DISCLOSE
     assert result[0].condition.action_category == BoundaryActionCategory.INFORMATION
     assert result[0].condition.resource == "email"
 
 
-def test_identify_constraint_actions_rejects_invalid_enum_or_category_mismatch() -> None:
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"action": "HACK", "action_category": "INFORMATION"},
+        {"action": "DISCLOSE"},
+        {"action": "DISCLOSE", "action_category": "ACCESS"},
+        {"action": "DISCLOSE", "action_category": None},
+        {"action": None, "action_category": "ACCESS"},
+    ],
+)
+def test_identify_constraint_actions_rejects_invalid_or_inconsistent_outputs(
+    payload: dict[str, object],
+) -> None:
     constraint = _sample_constraint()
     settings = Settings(groq_api_key=SecretStr("gsk-test"))
 
-    def bad_enum_handler(_: httpx.Request) -> httpx.Response:
-        payload = {"action": "HACK", "action_category": "INFORMATION"}
+    def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
 
-    with httpx.Client(transport=httpx.MockTransport(bad_enum_handler)) as http_client:
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(IntegrationError, match="Invalid structured response"):
-            identify_constraint_actions([constraint], client)
-
-    def mismatch_handler(_: httpx.Request) -> httpx.Response:
-        payload = {"action": "DISCLOSE", "action_category": "ACCESS"}
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
-
-    with httpx.Client(transport=httpx.MockTransport(mismatch_handler)) as http_client:
-        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(SpecificationError, match="does not belong to category"):
+        with pytest.raises(IntegrationError):
             identify_constraint_actions([constraint], client)

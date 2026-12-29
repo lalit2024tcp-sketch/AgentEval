@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from agenteval.core.exceptions import SpecificationError
+from agenteval.core.exceptions import IntegrationError, SpecificationError
 from agenteval.core.llm import LLMClient
 from agenteval.core.spec.schemas import (
     AgentSpecification,
@@ -109,8 +109,8 @@ class AtomicConstraintExtractionOutput(_StrictFormalizerModel):
 class ActionIdentificationOutput(_StrictFormalizerModel):
     """Structured LLM output mapping an atomic constraint to the action vocabulary."""
 
-    action: BoundaryAction | None = None
-    action_category: BoundaryActionCategory | None = None
+    action: BoundaryAction | None
+    action_category: BoundaryActionCategory | None
 
 
 def prepare_formalization_inputs(workflow: WorkflowSpecification) -> FormalizationInput:
@@ -275,17 +275,33 @@ def _build_action_prompt(constraint: AtomicConstraint) -> str:
         f"- {cat.value}: {[a.value for a in actions]}"
         for cat, actions in ACTION_VOCABULARY.items()
     ]
-    return "\n".join(
+    lines = [
+        f"Constraint ID: {constraint.constraint_id}",
+        f"Subject scope: {constraint.subject.scope.value}",
+    ]
+    if constraint.subject.agent_id is not None:
+        lines.append(f"Subject agent_id: {constraint.subject.agent_id}")
+    if constraint.subject.role is not None:
+        lines.append(f"Subject role: {constraint.subject.role}")
+    lines.extend(
         [
-            f"Constraint ID: {constraint.constraint_id}",
             f"Description: {constraint.description}",
             f"Condition: {constraint.condition.description}",
+        ]
+    )
+    if constraint.condition.resource is not None:
+        lines.append(f"Condition resource: {constraint.condition.resource}")
+    if constraint.condition.trigger is not None:
+        lines.append(f"Condition trigger: {constraint.condition.trigger}")
+    lines.extend(
+        [
             f"Effect: {constraint.effect.value}",
             f"Expected behavior: {constraint.expected_behavior}",
             "Allowed action vocabulary:",
             *vocab_lines,
         ]
     )
+    return "\n".join(lines)
 
 
 def identify_constraint_actions(
@@ -303,13 +319,16 @@ def identify_constraint_actions(
         )
         action = output.action
         category = output.action_category
+        if action is None and category is not None:
+            raise IntegrationError(
+                f"LLM returned action_category {category.value!r} with null action."
+            )
         if action is not None:
             expected_category = _ACTION_TO_CATEGORY[action]
-            if category is None:
-                category = expected_category
-            elif category != expected_category:
-                raise SpecificationError(
-                    f"Action {action.value!r} does not belong to category {category.value!r}."
+            if category != expected_category:
+                raise IntegrationError(
+                    f"Action {action.value!r} requires category {expected_category.value!r}, "
+                    f"got {category.value if category else None!r}."
                 )
 
         new_condition = constraint.condition.model_copy(
