@@ -5,6 +5,7 @@ import typer
 from agenteval.cli.init import run_init
 from agenteval.core.exceptions import AgentEvalError
 from agenteval.core.llm import LLMProvider
+from agenteval.storage.local_storage import LocalStorage
 
 
 def init_command(
@@ -29,6 +30,23 @@ def init_command(
         raise typer.Exit(code=1) from exc
 
 
-def run_command() -> None:
+def run_command(
+    project_root: Path = typer.Option(
+        Path("."),
+        "--project-root",
+        "-r",
+        help="Project root directory containing the agenteval/ baseline.",
+    ),
+) -> None:
     """Run an evaluation using the approved local setup."""
-    typer.echo("agenteval run is not implemented yet.")
+    try:
+        baseline = LocalStorage(project_root).load_active_baseline()
+    except AgentEvalError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(
+        f"Loaded approved baseline {baseline.version_id} "
+        f"for workflow '{baseline.specification.workflow_id}'."
+    )
+    typer.echo("Scenario execution is not implemented yet.")

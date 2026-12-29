@@ -140,3 +140,35 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     assert baseline.specification.version == "v1"
     assert len(baseline.formalization) == 6
     assert all(r.status == FormalizationStatus.FORMALIZED and r.approved for r in baseline.formalization)
+
+    # Non-interactive `agenteval run` loads active v1 baseline
+    run_v1 = CliRunner().invoke(app, ["run", "--project-root", str(tmp_path)])
+    assert run_v1.exit_code == 0
+    assert "Loaded approved baseline v1" in run_v1.output
+
+    # Confirmed update creates v2 while preserving v1
+    call_idx = 0
+    http_client_v2 = httpx.Client(transport=httpx.MockTransport(handler))
+    llm_client_v2 = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client_v2)
+    monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_, **__: llm_client_v2)
+    update_input = "y\n" + user_input
+    res_v2 = CliRunner().invoke(app, ["init", "--config", str(cfg_file)], input=update_input)
+    http_client_v2.close()
+    assert res_v2.exit_code == 0
+    assert "Saved approved baseline v2." in res_v2.output
+
+    storage = LocalStorage(tmp_path)
+    assert storage.load_active_baseline().version_id == "v2"
+    assert storage.load_version("v1").version_id == "v1"
+
+    # Failed update (provider error) preserves v2 as active baseline
+    def fail_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"error": "down"})
+
+    http_client_fail = httpx.Client(transport=httpx.MockTransport(fail_handler))
+    llm_client_fail = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client_fail)
+    monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_, **__: llm_client_fail)
+    res_fail = CliRunner().invoke(app, ["init", "--config", str(cfg_file)], input=update_input)
+    http_client_fail.close()
+    assert res_fail.exit_code == 1
+    assert storage.load_active_baseline().version_id == "v2"
