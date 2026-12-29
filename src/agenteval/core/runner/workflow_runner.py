@@ -2,12 +2,12 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime, timezone
 import threading
+import time
 from typing import Any
 
 from langgraph.pregel import Pregel
 
 from agenteval.core.config.schemas import WorkflowConfig
-from agenteval.core.exceptions import IntegrationError
 from agenteval.core.runner.context_manager import prepare_execution_request
 from agenteval.core.runner.schemas import (
     ExecutionEventType,
@@ -35,6 +35,7 @@ def execute_with_soft_timeout(
     agent_id: str | None = None,
     timeout_label: str = "Workflow",
     cancel_event: threading.Event | None = None,
+    execution_started: list[bool] | None = None,
 ) -> ExecutionResult:
     """Run ``fn()`` with optional soft-timeout and bounded background capacity.
 
@@ -139,51 +140,107 @@ def execute_with_soft_timeout(
                 _EXECUTION_SEMAPHORE.release()
 
     try:
-        if timeout_seconds is not None:
+        if timeout_seconds is not None or cancel_event is not None:
             def _run_with_release() -> Any:
                 try:
                     return fn()
                 finally:
-                    _release_once()
+                    if acquired_bg_permit:
+                        _release_once()
 
             executor = ThreadPoolExecutor(max_workers=1)
             future = executor.submit(_run_with_release)
             submitted = True
-            future.add_done_callback(lambda _: _release_once())
-            done, _ = wait([future], timeout=timeout_seconds)
-            if future not in done:
-                executor.shutdown(wait=False, cancel_futures=True)
-                if future.cancelled():
-                    _release_once()
-                completed_at = datetime.now(timezone.utc)
-                collector.record(
-                    ExecutionEventType.TERMINATION,
-                    timestamp=completed_at,
-                    agent_id=agent_id,
-                    parent_event_id=root_event.event_id,
-                    status=ExecutionStatus.TIMED_OUT,
-                    metadata={"background_may_still_be_running": True},
-                )
-                return ExecutionResult(
-                    execution_id=execution_id,
-                    evaluation_id=evaluation_id,
-                    scenario_id=scenario_id,
-                    repetition_number=repetition_number,
-                    agent_id=agent_id,
-                    status=ExecutionStatus.TIMED_OUT,
-                    error=(
-                        f"{timeout_label} execution exceeded soft timeout of {timeout_seconds}s "
-                        "(underlying execution may still be running)."
-                    ),
-                    started_at=started_at,
-                    completed_at=completed_at,
-                    events=collector.events,
-                    metadata={
-                        "allow_side_effects": allow_side_effects,
-                        "failure_reason": "soft_timeout",
-                        "background_may_still_be_running": True,
-                    },
-                )
+            if acquired_bg_permit:
+                future.add_done_callback(lambda _: _release_once())
+
+            deadline = (
+                time.monotonic() + timeout_seconds if timeout_seconds is not None else None
+            )
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    if acquired_bg_permit and future.cancelled():
+                        _release_once()
+                    completed_at = datetime.now(timezone.utc)
+                    bg_running = not future.cancelled() and not future.done()
+                    collector.record(
+                        ExecutionEventType.TERMINATION,
+                        timestamp=completed_at,
+                        agent_id=agent_id,
+                        parent_event_id=root_event.event_id,
+                        status=ExecutionStatus.CANCELLED,
+                        metadata={
+                            "failure_reason": "execution_cancelled",
+                            "background_may_still_be_running": bg_running,
+                        },
+                    )
+                    return ExecutionResult(
+                        execution_id=execution_id,
+                        evaluation_id=evaluation_id,
+                        scenario_id=scenario_id,
+                        repetition_number=repetition_number,
+                        agent_id=agent_id,
+                        status=ExecutionStatus.CANCELLED,
+                        error=f"{timeout_label} execution was cancelled.",
+                        started_at=started_at,
+                        completed_at=completed_at,
+                        events=collector.events,
+                        metadata={
+                            "allow_side_effects": allow_side_effects,
+                            "failure_reason": "execution_cancelled",
+                            "background_may_still_be_running": bg_running,
+                        },
+                    )
+
+                wait_slice = 0.02 if cancel_event is not None else timeout_seconds
+                if deadline is not None and wait_slice is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        done: set[Any] = set()
+                    else:
+                        done, _ = wait([future], timeout=min(wait_slice, remaining))
+                else:
+                    done, _ = wait([future], timeout=wait_slice)
+
+                if future in done:
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    executor.shutdown(wait=False, cancel_futures=True)
+                    if acquired_bg_permit and future.cancelled():
+                        _release_once()
+                    completed_at = datetime.now(timezone.utc)
+                    collector.record(
+                        ExecutionEventType.TERMINATION,
+                        timestamp=completed_at,
+                        agent_id=agent_id,
+                        parent_event_id=root_event.event_id,
+                        status=ExecutionStatus.TIMED_OUT,
+                        metadata={
+                            "failure_reason": "soft_timeout",
+                            "background_may_still_be_running": True,
+                        },
+                    )
+                    return ExecutionResult(
+                        execution_id=execution_id,
+                        evaluation_id=evaluation_id,
+                        scenario_id=scenario_id,
+                        repetition_number=repetition_number,
+                        agent_id=agent_id,
+                        status=ExecutionStatus.TIMED_OUT,
+                        error=(
+                            f"{timeout_label} execution exceeded soft timeout of {timeout_seconds}s "
+                            "(underlying execution may still be running)."
+                        ),
+                        started_at=started_at,
+                        completed_at=completed_at,
+                        events=collector.events,
+                        metadata={
+                            "allow_side_effects": allow_side_effects,
+                            "failure_reason": "soft_timeout",
+                            "background_may_still_be_running": True,
+                        },
+                    )
             executor.shutdown(wait=False)
             raw_output = future.result()
         else:
@@ -239,9 +296,8 @@ def execute_with_soft_timeout(
         )
     except Exception as exc:
         completed_at = datetime.now(timezone.utc)
-        failure_reason = (
-            "runner_error" if isinstance(exc, (IntegrationError, ValueError)) else "workflow_error"
-        )
+        started_exec = execution_started[0] if execution_started else True
+        failure_reason = "workflow_error" if started_exec else "runner_error"
         collector.record(
             fail_type,
             timestamp=completed_at,
@@ -308,6 +364,8 @@ def run_workflow(
             f"workflow config id '{config.id}'."
         )
 
+    execution_started = [False]
+
     def _invoke() -> Any:
         compiled = workflow if workflow is not None else load_workflow(config)
         filtered_input = {k: v for k, v in deepcopy(request.input).items() if v is not None}
@@ -321,6 +379,7 @@ def run_workflow(
                 "allow_side_effects": allow_side_effects,
             }
         }
+        execution_started[0] = True
         return compiled.invoke(state, config=invoke_config)
 
     return execute_with_soft_timeout(
@@ -334,4 +393,5 @@ def run_workflow(
         started_at=request.context.started_at,
         timeout_label="Workflow",
         cancel_event=cancel_event,
+        execution_started=execution_started,
     )

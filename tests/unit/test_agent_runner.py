@@ -133,6 +133,7 @@ def test_run_agent_unsupported_isolated_execution_by_default() -> None:
     res = run_agent(cfg, _agent_scenario(), evaluation_id="eval_1")
     assert res.status == ExecutionStatus.FAILED
     assert res.metadata["failure_reason"] == "unsupported_isolated_execution"
+    assert res.events[-1].metadata["failure_reason"] == "unsupported_isolated_execution"
     assert [e.event_type for e in res.events] == [
         ExecutionEventType.AGENT_STARTED,
         ExecutionEventType.AGENT_FAILED,
@@ -214,3 +215,36 @@ def test_run_agent_rejects_workflow_scope() -> None:
     ])
     with pytest.raises(ValueError, match="AGENT"):
         run_agent(cfg, _agent_scenario(evaluation_scope=EvaluationScope.WORKFLOW, target_agent_id=None), evaluation_id="eval_1")
+
+
+def test_run_agent_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_isolated(workflow: Any, node_names: list[str], state: dict[str, Any], config: dict[str, Any]) -> Any:
+        started.set()
+        release.wait(timeout=2.0)
+        return {"answer": "late"}
+
+    monkeypatch.setattr(ar, "invoke_isolated_agent", _slow_isolated)
+    cfg = _config([
+        AgentConfig(id="agent_b", name="B", role="Worker", description="B", node_names=["step_b"])
+    ])
+    cancel_event = threading.Event()
+
+    def _cancel() -> None:
+        started.wait(timeout=2.0)
+        cancel_event.set()
+
+    t = threading.Thread(target=_cancel)
+    t.start()
+    res = run_agent(cfg, _agent_scenario(), evaluation_id="eval_1", cancel_event=cancel_event)
+    release.set()
+    t.join(timeout=2.0)
+
+    assert res.status == ExecutionStatus.CANCELLED
+    assert res.metadata["failure_reason"] == "execution_cancelled"
+    assert [e.event_type for e in res.events] == [
+        ExecutionEventType.AGENT_STARTED,
+        ExecutionEventType.TERMINATION,
+    ]

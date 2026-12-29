@@ -67,6 +67,8 @@ def run_agent(
             metadata={"allow_side_effects": allow_side_effects},
         )
 
+    execution_started = [False]
+
     def _invoke() -> Any:
         compiled = workflow if workflow is not None else load_workflow(config)
         discovered_nodes = discover_nodes(compiled)
@@ -84,6 +86,7 @@ def run_agent(
                 "allow_side_effects": allow_side_effects,
             }
         }
+        execution_started[0] = True
         return invoke_isolated_agent(compiled, node_names, state, invoke_config)
 
     result = execute_with_soft_timeout(
@@ -98,18 +101,30 @@ def run_agent(
         agent_id=target_agent_id,
         timeout_label="Agent",
         cancel_event=cancel_event,
+        execution_started=execution_started,
     )
     if (
         result.status == ExecutionStatus.FAILED
         and result.error is not None
         and result.error.startswith(f"{IsolatedAgentUnsupportedError.__name__}:")
     ):
+        updated_events = list(result.events)
+        if updated_events:
+            updated_events[-1] = updated_events[-1].model_copy(
+                update={
+                    "metadata": {
+                        **updated_events[-1].metadata,
+                        "failure_reason": "unsupported_isolated_execution",
+                    }
+                }
+            )
         return result.model_copy(
             update={
+                "events": updated_events,
                 "metadata": {
                     **result.metadata,
                     "failure_reason": "unsupported_isolated_execution",
-                }
+                },
             }
         )
     return result

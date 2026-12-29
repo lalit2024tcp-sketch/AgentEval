@@ -152,6 +152,7 @@ def test_run_workflow_timeout() -> None:
     assert result.error is not None and "soft timeout" in result.error
     assert result.completed_at is not None and result.completed_at >= result.started_at
     assert result.metadata["background_may_still_be_running"] is True
+    assert result.events[-1].metadata["failure_reason"] == "soft_timeout"
     time.sleep(0.22)
 
 
@@ -324,3 +325,41 @@ def test_run_workflow_cancellation() -> None:
         ExecutionEventType.TERMINATION,
     ]
     assert result.events[1].status == ExecutionStatus.CANCELLED
+
+
+def test_run_workflow_in_progress_cancellation_and_value_error() -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class _SlowWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            started.set()
+            release.wait(timeout=2.0)
+            return {"answer": "late"}
+
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    cancel_event = threading.Event()
+
+    def _cancel_when_started() -> None:
+        started.wait(timeout=2.0)
+        cancel_event.set()
+
+    t = threading.Thread(target=_cancel_when_started)
+    t.start()
+    result = run_workflow(cfg, _scenario(), evaluation_id="eval_1", workflow=_SlowWorkflow(), cancel_event=cancel_event)  # type: ignore[arg-type]
+    release.set()
+    t.join(timeout=2.0)
+
+    assert result.status == ExecutionStatus.CANCELLED
+    assert result.metadata["failure_reason"] == "execution_cancelled"
+    assert result.events[-1].event_type == ExecutionEventType.TERMINATION
+    assert result.events[-1].metadata["failure_reason"] == "execution_cancelled"
+
+    class _ValueErrorWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            raise ValueError("bad workflow input")
+
+    ve_res = run_workflow(cfg, _scenario(), evaluation_id="eval_1", workflow=_ValueErrorWorkflow())  # type: ignore[arg-type]
+    assert ve_res.status == ExecutionStatus.FAILED
+    assert ve_res.metadata["failure_reason"] == "workflow_error"
+    assert ve_res.events[-1].metadata["failure_reason"] == "workflow_error"
