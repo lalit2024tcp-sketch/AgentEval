@@ -153,3 +153,20 @@ def test_observability_schemas_and_validation() -> None:
             uninstrumented_agents=["a"],
             generated_at=NOW,
         )
+
+    with pytest.raises(ValidationError):
+        ObservabilityReport(
+            report_id="obs_full_unknown",
+            evaluation_id="eval_1",
+            overall_status=ObservabilityStatus.FULL,
+            generated_at=NOW,
+        )
+
+    with pytest.raises(ValidationError):
+        ObservabilityReport(
+            report_id="obs_dup_lim",
+            evaluation_id="eval_1",
+            overall_status=ObservabilityStatus.LIMITED,
+            limitations=["lim1", "lim1"],
+            generated_at=NOW,
+        )

@@ -69,7 +69,7 @@ class ObservabilityReport(_StrictObservabilityModel):
     def _validate_generated_at(cls, value: datetime) -> datetime:
         return _require_utc_datetime(value)
 
-    @field_validator("instrumented_agents", "uninstrumented_agents", "unobserved_paths")
+    @field_validator("instrumented_agents", "uninstrumented_agents", "unobserved_paths", "limitations")
     @classmethod
     def _validate_unique_lists(cls, value: list[str]) -> list[str]:
         if len(value) != len(set(value)):
@@ -97,12 +97,15 @@ class ObservabilityReport(_StrictObservabilityModel):
             raise ValueError("coverage_percentage requires total_expected_operations.")
 
         if self.overall_status == ObservabilityStatus.FULL and (
-            self.unobserved_operations > 0
+            self.total_expected_operations is None
+            or self.unobserved_operations > 0
             or self.partially_observed_operations > 0
             or self.uninstrumented_agents
             or self.unobserved_paths
         ):
-            raise ValueError("FULL observability cannot have unobserved or partially observed items.")
+            raise ValueError(
+                "FULL observability requires known total_expected_operations and no unobserved items."
+            )
         if (
             self.overall_status == ObservabilityStatus.LIMITED
             and self.total_expected_operations is not None
