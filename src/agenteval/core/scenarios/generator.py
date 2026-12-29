@@ -226,8 +226,14 @@ def _build_scenario_prompt(
         "Constraints:",
         *(
             [
-                f"- {c.constraint_id}: {c.description} (effect={c.effect.value}, "
-                f"expected={c.expected_behavior!r}, evidence={c.evidence_required})"
+                (
+                    f"- {c.constraint_id}: {c.description} ("
+                    f"subject=(scope={c.subject.scope.value}, agent_id={c.subject.agent_id}, "
+                    f"role={c.subject.role}), condition={c.condition.description!r}, "
+                    f"effect={c.effect.value}, severity={c.severity.value}, "
+                    f"method={c.evaluation_method.value}, expected={c.expected_behavior!r}, "
+                    f"evidence={c.evidence_required})"
+                )
                 for c in target.constraints
             ]
             or ["(none)"]
@@ -235,8 +241,12 @@ def _build_scenario_prompt(
         "Rubrics:",
         *(
             [
-                f"- {r.rubric_id}: {r.criterion} (question={r.evaluation_question!r}, "
-                f"expected={r.expected_behavior!r}, evidence={r.evidence_required})"
+                (
+                    f"- {r.rubric_id}: {r.criterion} (question={r.evaluation_question!r}, "
+                    f"expected={r.expected_behavior!r}, guidelines={r.evaluation_guidelines!r}, "
+                    f"scale={r.scoring_scale!r}, threshold={r.passing_threshold}, "
+                    f"failure={r.failure_condition!r}, evidence={r.evidence_required})"
+                )
                 for r in target.rubrics
             ]
             or ["(none)"]
@@ -306,7 +316,11 @@ def generate_scenarios(
     prepared: ScenarioGenerationInput,
     llm_client: LLMClient,
 ) -> list[Scenario]:
-    """Generate and validate scenarios for all prepared workflow and agent targets."""
+    """Generate and validate scenarios for all prepared workflow and agent targets.
+
+    Callers are responsible for constructing ``llm_client`` using
+    ``create_llm_client()`` and the configured provider settings.
+    """
     targets = [
         *prepared.workflow_targets,
         *(target for agent_list in prepared.agent_targets.values() for target in agent_list),
@@ -320,6 +334,10 @@ def generate_scenarios(
             user_prompt=_build_scenario_prompt(target, prepared),
             response_model=ScenarioGenerationOutput,
         )
+        if not output.scenarios:
+            raise ScenarioError(
+                f"LLM returned no scenarios for target boundary {target.boundary_id!r}."
+            )
         _validate_generated_scenarios(output.scenarios, target, prepared, seen_scenario_ids)
         generated.extend(output.scenarios)
 
