@@ -45,6 +45,29 @@ def test_trace_collector_records_parent_child_events() -> None:
     validate_event_collection(events)
 
 
+def test_trace_collector_multi_level_hierarchy_and_duplicate_id() -> None:
+    collector = TraceCollector(execution_id="exec_1", scenario_id="sc_1")
+    root = collector.record(ExecutionEventType.WORKFLOW_STARTED, event_id="evt_1")
+    child = collector.record(
+        ExecutionEventType.AGENT_STARTED,
+        event_id="evt_2",
+        agent_id="researcher",
+        parent_event_id=root.event_id,
+    )
+    grandchild = collector.record(
+        ExecutionEventType.TOOL_CALL_ATTEMPTED,
+        event_id="evt_3",
+        agent_id="researcher",
+        parent_event_id=child.event_id,
+    )
+    validate_event_collection(collector.events)
+    assert grandchild.parent_event_id == child.event_id
+
+    with pytest.raises(ValueError, match="Duplicate"):
+        collector.record(ExecutionEventType.ERROR, event_id="evt_2")
+    assert len(collector.events) == 3
+
+
 def test_trace_collector_rejects_missing_parent() -> None:
     collector = TraceCollector(execution_id="exec_1", scenario_id="sc_1")
     with pytest.raises(ValueError, match="does not exist"):

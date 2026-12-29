@@ -8,7 +8,12 @@ from langgraph.pregel import Pregel
 
 from agenteval.core.config.schemas import WorkflowConfig
 from agenteval.core.runner.context_manager import prepare_execution_request
-from agenteval.core.runner.schemas import ExecutionResult, ExecutionStatus
+from agenteval.core.runner.schemas import (
+    ExecutionEventType,
+    ExecutionResult,
+    ExecutionStatus,
+)
+from agenteval.core.runner.trace_collector import TraceCollector
 from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
 from agenteval.integrations.langgraph.workflow_loader import load_workflow
 
@@ -30,10 +35,46 @@ def execute_with_soft_timeout(
     timeout_label: str = "Workflow",
 ) -> ExecutionResult:
     """Run ``fn()`` with optional soft-timeout and bounded background capacity."""
+    collector = TraceCollector(
+        execution_id=execution_id,
+        scenario_id=scenario_id,
+        repetition_number=repetition_number,
+    )
+    start_type = (
+        ExecutionEventType.AGENT_STARTED
+        if agent_id is not None
+        else ExecutionEventType.WORKFLOW_STARTED
+    )
+    done_type = (
+        ExecutionEventType.AGENT_COMPLETED
+        if agent_id is not None
+        else ExecutionEventType.WORKFLOW_COMPLETED
+    )
+    fail_type = (
+        ExecutionEventType.AGENT_FAILED
+        if agent_id is not None
+        else ExecutionEventType.WORKFLOW_FAILED
+    )
+    root_event = collector.record(
+        start_type,
+        timestamp=started_at,
+        agent_id=agent_id,
+        status=ExecutionStatus.RUNNING,
+    )
+
     acquired_bg_permit = False
     if timeout_seconds is not None:
         acquired_bg_permit = _EXECUTION_SEMAPHORE.acquire(blocking=False)
         if not acquired_bg_permit:
+            completed_at = datetime.now(timezone.utc)
+            collector.record(
+                fail_type,
+                timestamp=completed_at,
+                agent_id=agent_id,
+                parent_event_id=root_event.event_id,
+                status=ExecutionStatus.FAILED,
+                metadata={"failure_reason": "execution_capacity_exhausted"},
+            )
             return ExecutionResult(
                 execution_id=execution_id,
                 evaluation_id=evaluation_id,
@@ -43,7 +84,8 @@ def execute_with_soft_timeout(
                 status=ExecutionStatus.FAILED,
                 error="Execution capacity exhausted due to active or timed-out background workflows.",
                 started_at=started_at,
-                completed_at=datetime.now(timezone.utc),
+                completed_at=completed_at,
+                events=collector.events,
                 metadata={
                     "allow_side_effects": allow_side_effects,
                     "failure_reason": "execution_capacity_exhausted",
@@ -79,6 +121,15 @@ def execute_with_soft_timeout(
                 executor.shutdown(wait=False, cancel_futures=True)
                 if future.cancelled():
                     _release_once()
+                completed_at = datetime.now(timezone.utc)
+                collector.record(
+                    ExecutionEventType.TERMINATION,
+                    timestamp=completed_at,
+                    agent_id=agent_id,
+                    parent_event_id=root_event.event_id,
+                    status=ExecutionStatus.TIMED_OUT,
+                    metadata={"background_may_still_be_running": True},
+                )
                 return ExecutionResult(
                     execution_id=execution_id,
                     evaluation_id=evaluation_id,
@@ -91,7 +142,8 @@ def execute_with_soft_timeout(
                         "(underlying execution may still be running)."
                     ),
                     started_at=started_at,
-                    completed_at=datetime.now(timezone.utc),
+                    completed_at=completed_at,
+                    events=collector.events,
                     metadata={
                         "allow_side_effects": allow_side_effects,
                         "background_may_still_be_running": True,
@@ -103,6 +155,14 @@ def execute_with_soft_timeout(
             raw_output = fn()
 
         output = raw_output if isinstance(raw_output, dict) else {"result": raw_output}
+        completed_at = datetime.now(timezone.utc)
+        collector.record(
+            done_type,
+            timestamp=completed_at,
+            agent_id=agent_id,
+            parent_event_id=root_event.event_id,
+            status=ExecutionStatus.COMPLETED,
+        )
         return ExecutionResult(
             execution_id=execution_id,
             evaluation_id=evaluation_id,
@@ -112,10 +172,20 @@ def execute_with_soft_timeout(
             status=ExecutionStatus.COMPLETED,
             output=output,
             started_at=started_at,
-            completed_at=datetime.now(timezone.utc),
+            completed_at=completed_at,
+            events=collector.events,
             metadata={"allow_side_effects": allow_side_effects},
         )
     except Exception as exc:
+        completed_at = datetime.now(timezone.utc)
+        collector.record(
+            fail_type,
+            timestamp=completed_at,
+            agent_id=agent_id,
+            parent_event_id=root_event.event_id,
+            status=ExecutionStatus.FAILED,
+            metadata={"error": f"{type(exc).__name__}: {exc}"},
+        )
         return ExecutionResult(
             execution_id=execution_id,
             evaluation_id=evaluation_id,
@@ -125,7 +195,8 @@ def execute_with_soft_timeout(
             status=ExecutionStatus.FAILED,
             error=f"{type(exc).__name__}: {exc}",
             started_at=started_at,
-            completed_at=datetime.now(timezone.utc),
+            completed_at=completed_at,
+            events=collector.events,
             metadata={"allow_side_effects": allow_side_effects},
         )
     finally:

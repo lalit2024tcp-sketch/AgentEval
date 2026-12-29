@@ -110,6 +110,8 @@ class TraceCollector:
             status=status,
             metadata=metadata or {},
         )
+        if event.event_id in self._by_id:
+            raise ValueError(f"Duplicate event_id '{event.event_id}' in this execution.")
         if event.parent_event_id is not None and event.parent_event_id not in self._by_id:
             raise ValueError(
                 f"Parent event '{event.parent_event_id}' does not exist in this execution."

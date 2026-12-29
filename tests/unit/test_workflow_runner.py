@@ -8,7 +8,8 @@ from langgraph.graph import END, START, StateGraph
 from langchain_core.runnables import RunnableConfig
 
 from agenteval.core.config.schemas import AgentConfig, WorkflowConfig
-from agenteval.core.runner.schemas import ExecutionStatus
+from agenteval.core.runner.schemas import ExecutionEventType, ExecutionStatus
+from agenteval.core.runner.trace_collector import validate_event_collection
 from agenteval.core.runner.workflow_runner import run_workflow
 from agenteval.core.scenarios.schemas import (
     EvaluationScope,
@@ -96,6 +97,12 @@ def test_run_workflow_success() -> None:
     assert result.completed_at is not None
     assert result.completed_at >= result.started_at
     assert result.metadata["allow_side_effects"] is False
+    assert [e.event_type for e in result.events] == [
+        ExecutionEventType.WORKFLOW_STARTED,
+        ExecutionEventType.WORKFLOW_COMPLETED,
+    ]
+    assert result.events[1].parent_event_id == result.events[0].event_id
+    validate_event_collection(result.events)
 
 
 def test_run_workflow_records_structured_failure() -> None:
@@ -106,6 +113,10 @@ def test_run_workflow_records_structured_failure() -> None:
     assert result.error is not None
     assert "RuntimeError: tool backend unavailable" in result.error
     assert result.completed_at is not None
+    assert [e.event_type for e in result.events] == [
+        ExecutionEventType.WORKFLOW_STARTED,
+        ExecutionEventType.WORKFLOW_FAILED,
+    ]
 
 
 def test_run_workflow_rejects_agent_scope() -> None:

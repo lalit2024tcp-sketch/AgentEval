@@ -128,6 +128,7 @@ class ExecutionResult(_StrictRunnerModel):
     error: str | None = None
     started_at: datetime
     completed_at: datetime | None = None
+    events: list["ExecutionEvent"] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("started_at", "completed_at")
