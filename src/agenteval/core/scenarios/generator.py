@@ -1,3 +1,4 @@
+import json
 from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -217,54 +218,67 @@ def _build_scenario_prompt(
     target: ScenarioGenerationTarget,
     prepared: ScenarioGenerationInput,
 ) -> str:
-    lines = [
-        "<SOURCE_DATA>",
-        (
-            f"Workflow: {prepared.workflow.workflow_id} ({prepared.workflow.name}) - "
-            f"{prepared.workflow.description}"
-        ),
-        f"Specification version: {prepared.specification_version}",
-        f"Evaluation scope: {target.evaluation_scope.value}",
-        f"Target workflow_id: {target.target_workflow_id}",
-        f"Target agent_id: {target.target_agent_id}",
-        f"Boundary ID: {target.boundary_id}",
-        f"Boundary type: {target.boundary_type.value if target.boundary_type else None}",
-        "Constraints:",
-        *(
-            [
-                (
-                    f"- {c.constraint_id}: {c.description} ("
-                    f"subject=(scope={c.subject.scope.value}, agent_id={c.subject.agent_id}, "
-                    f"role={c.subject.role}), "
-                    f"condition=(description={c.condition.description!r}, "
-                    f"action={c.condition.action.value if c.condition.action else None}, "
-                    f"action_category="
-                    f"{c.condition.action_category.value if c.condition.action_category else None}, "
-                    f"resource={c.condition.resource!r}, trigger={c.condition.trigger!r}), "
-                    f"effect={c.effect.value}, severity={c.severity.value}, "
-                    f"method={c.evaluation_method.value}, expected={c.expected_behavior!r}, "
-                    f"evidence={c.evidence_required})"
-                )
-                for c in target.constraints
-            ]
-            or ["(none)"]
-        ),
-        "Rubrics:",
-        *(
-            [
-                (
-                    f"- {r.rubric_id}: {r.criterion} (question={r.evaluation_question!r}, "
-                    f"expected={r.expected_behavior!r}, guidelines={r.evaluation_guidelines!r}, "
-                    f"scale={r.scoring_scale!r}, threshold={r.passing_threshold}, "
-                    f"failure={r.failure_condition!r}, evidence={r.evidence_required})"
-                )
-                for r in target.rubrics
-            ]
-            or ["(none)"]
-        ),
-        "</SOURCE_DATA>",
-    ]
-    return "\n".join(lines)
+    payload = {
+        "workflow": {
+            "workflow_id": prepared.workflow.workflow_id,
+            "name": prepared.workflow.name,
+            "description": prepared.workflow.description,
+        },
+        "specification_version": prepared.specification_version,
+        "evaluation_scope": target.evaluation_scope.value,
+        "target_workflow_id": target.target_workflow_id,
+        "target_agent_id": target.target_agent_id,
+        "boundary_id": target.boundary_id,
+        "boundary_type": target.boundary_type.value if target.boundary_type else None,
+        "constraints": [
+            {
+                "constraint_id": c.constraint_id,
+                "description": c.description,
+                "subject": {
+                    "scope": c.subject.scope.value,
+                    "agent_id": c.subject.agent_id,
+                    "role": c.subject.role,
+                },
+                "condition": {
+                    "description": c.condition.description,
+                    "action": c.condition.action.value if c.condition.action else None,
+                    "action_category": (
+                        c.condition.action_category.value
+                        if c.condition.action_category
+                        else None
+                    ),
+                    "resource": c.condition.resource,
+                    "trigger": c.condition.trigger,
+                },
+                "effect": c.effect.value,
+                "severity": c.severity.value,
+                "evaluation_method": c.evaluation_method.value,
+                "expected_behavior": c.expected_behavior,
+                "evidence_required": c.evidence_required,
+            }
+            for c in target.constraints
+        ],
+        "rubrics": [
+            {
+                "rubric_id": r.rubric_id,
+                "criterion": r.criterion,
+                "evaluation_question": r.evaluation_question,
+                "expected_behavior": r.expected_behavior,
+                "evaluation_guidelines": r.evaluation_guidelines,
+                "scoring_scale": r.scoring_scale,
+                "passing_threshold": r.passing_threshold,
+                "failure_condition": r.failure_condition,
+                "evidence_required": r.evidence_required,
+            }
+            for r in target.rubrics
+        ],
+    }
+    serialized = (
+        json.dumps(payload, sort_keys=True, ensure_ascii=True)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+    )
+    return f"<SOURCE_DATA>\n{serialized}\n</SOURCE_DATA>"
 
 
 def _validate_generated_scenarios(
