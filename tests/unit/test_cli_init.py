@@ -1,11 +1,21 @@
+import json
+
+import httpx
 import pytest
 import typer
+from pydantic import SecretStr
 from typer.testing import CliRunner
 
-from agenteval.cli.init import build_workflow_specification, collect_init_inputs
+from agenteval.cli.init import (
+    build_workflow_specification,
+    collect_init_inputs,
+    review_and_approve_formalization,
+)
 from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig, WorkflowConfig
+from agenteval.core.config.settings import Settings
 from agenteval.core.exceptions import SpecificationError
-from agenteval.core.spec.schemas import BoundaryType
+from agenteval.core.llm import LLMProvider, create_llm_client
+from agenteval.core.spec.schemas import BoundaryType, FormalizationStatus
 
 
 def _sample_config() -> AgentEvalConfig:
@@ -103,3 +113,104 @@ def test_collect_init_inputs_supports_review_edit_and_confirm() -> None:
     assert spec.should_do == ["Cite verified sources"]
     assert spec.should_not_do == ["Expose customer PII"]
     assert len(spec.agents[0].boundaries) == 5
+
+
+def test_review_and_approve_formalization_blocks_ambiguity_then_approves_after_revision() -> None:
+    config = _sample_config()
+    initial_spec = build_workflow_specification(
+        config,
+        should_do=[],
+        should_not_do=["Never expose PII"],
+        agent_boundaries={
+            "researcher": {
+                BoundaryType.SYSTEM: "Stay in role.",
+                BoundaryType.DATA: "Protect emails.",
+                BoundaryType.TOOL: "Read-only tools.",
+                BoundaryType.ESCALATION: "Escalate billing.",
+                BoundaryType.FAILURE: "Report errors.",
+            }
+        },
+    )
+
+    # First run: workflow boundary has a critical ambiguity (blocks approval).
+    # Second run (after user revises workflow): clean FORMALIZED output -> user approves.
+    def _constraint_resp(cid: str, bid: str, scope: str, agent_id: str | None) -> dict[str, object]:
+        return {
+            "constraints": [
+                {
+                    "constraint_id": cid,
+                    "boundary_id": bid,
+                    "description": f"Rule {cid}",
+                    "subject": {"scope": scope, "agent_id": agent_id},
+                    "condition": {"description": "Always"},
+                    "effect": "DENY",
+                    "expected_behavior": "Comply.",
+                    "severity": "HIGH",
+                    "evaluation_method": "DETERMINISTIC",
+                    "evidence_required": ["agent_output"],
+                }
+            ]
+        }
+
+    run1_responses: list[dict[str, object]] = [
+        _constraint_resp("c1", "wf:wf_support:should_not_do:1", "WORKFLOW", None),
+        *(_constraint_resp(f"c{i+2}", f"agent:researcher:{bt.value.lower()}", "AGENT", "researcher") for i, bt in enumerate(BoundaryType)),
+        *({"action": None, "action_category": None} for _ in range(6)),
+        {
+            "ambiguities": [
+                {
+                    "description": "Unclear PII definition.",
+                    "clarification_question": "Which fields count as PII?",
+                    "is_critical": True,
+                    "boundary_ids": ["wf:wf_support:should_not_do:1"],
+                    "constraint_ids": ["c1"],
+                }
+            ],
+            "assumptions": [],
+            "conflicts": [],
+        },
+    ]
+    run2_responses: list[dict[str, object]] = [
+        _constraint_resp("c1", "wf:wf_support:should_not_do:1", "WORKFLOW", None),
+        *(_constraint_resp(f"c{i+2}", f"agent:researcher:{bt.value.lower()}", "AGENT", "researcher") for i, bt in enumerate(BoundaryType)),
+        *({"action": None, "action_category": None} for _ in range(6)),
+        {"ambiguities": [], "assumptions": ["Applies to all outputs."], "conflicts": []},
+    ]
+    all_responses = [*run1_responses, *run2_responses]
+    call_idx = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        payload = all_responses[call_idx]
+        call_idx += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    app = typer.Typer()
+    captured: dict[str, object] = {}
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+
+    @app.command()
+    def _run() -> None:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+            client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+            captured["out"] = review_and_approve_formalization(config, initial_spec, client)
+
+    user_input = "\n".join(
+        [
+            "workflow",  # revise workflow after blocked approval
+            "",  # empty should_do
+            "Never expose customer emails or SSNs",
+            "",  # end should_not_do
+            "y",  # approve after clean formalization
+        ]
+    ) + "\n"
+
+    result = CliRunner().invoke(app, input=user_input)
+    assert result.exit_code == 0
+    assert "Approval blocked" in result.output
+
+    approved_spec, approved_results = captured["out"]  # type: ignore[misc]
+    assert approved_spec.should_not_do == ["Never expose customer emails or SSNs"]
+    assert len(approved_results) == 6
+    assert all(r.status == FormalizationStatus.FORMALIZED for r in approved_results)
+    assert all(r.approved is True and r.requires_user_review is False for r in approved_results)
