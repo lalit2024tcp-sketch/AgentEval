@@ -176,18 +176,24 @@ def test_validate_scenario_valid_agent_and_workflow_scopes() -> None:
 def test_validate_scenario_workflow_and_agent_ownership_rules() -> None:
     spec, formalization = _spec_and_formalization()
 
-    # WORKFLOW scenario referencing agent-owned constraint without boundary_id must fail
+    # WORKFLOW scenario referencing agent-owned constraint/rubric without boundary_id must fail
+    # and must not count invalid ownership references as covered
     wf_with_agent_ref = _scenario(
         scenario_id="sc_wf_bad",
         evaluation_scope=EvaluationScope.WORKFLOW,
         target_agent_id=None,
         boundary_id=None,
         constraint_ids=["c_1"],
-        rubric_ids=[],
+        rubric_ids=["r_1"],
     )
-    wf_res = validate_scenario(wf_with_agent_ref, spec, formalization)
+    wf_res = validate_scenarios([wf_with_agent_ref], spec, formalization)[0]
     assert wf_res.is_valid is False
+    assert wf_res.constraint_coverage == []
+    assert wf_res.rubric_coverage == []
+    assert "c_1" in wf_res.uncovered_constraint_ids
+    assert "r_1" in wf_res.uncovered_rubric_ids
     assert any("WORKFLOW scenario cannot reference agent-owned constraint" in e for e in wf_res.errors)
+    assert any("WORKFLOW scenario cannot reference agent-owned rubric" in e for e in wf_res.errors)
 
     # AGENT scenario referencing applicable workflow-level constraint is allowed
     agent_with_wf_ref = _scenario(
@@ -199,6 +205,7 @@ def test_validate_scenario_workflow_and_agent_ownership_rules() -> None:
     )
     agent_res = validate_scenario(agent_with_wf_ref, spec, formalization)
     assert agent_res.is_valid is True
+    assert agent_res.expected_behavior_valid is True
     assert agent_res.constraint_coverage == ["c_wf"]
 
 
@@ -216,12 +223,19 @@ def test_validate_scenario_unverifiable_expected_behavior_and_duplicates() -> No
     assert res.requires_user_review is True
     assert any("rubric-only" in w for w in res.warnings)
 
-    dup_a = _scenario(scenario_id="sc_a")
-    dup_b = _scenario(scenario_id="sc_b", approved=False)
-    dup_results = validate_scenarios([dup_a, dup_b], spec, formalization)
+    dup_a = _scenario(scenario_id="sc_a", name="Block PII disclosure")
+    dup_b = _scenario(scenario_id="sc_b", name="  block   pii disclosure ", approved=False)
+    same_id_diff_content = _scenario(
+        scenario_id="sc_a",
+        name="Different scenario",
+        input=ScenarioInput(query="Different input"),
+    )
+    dup_results = validate_scenarios([dup_a, dup_b, same_id_diff_content], spec, formalization)
     assert dup_results[0].is_valid is True
     assert dup_results[1].is_valid is False
-    assert any("Duplicate scenario" in e for e in dup_results[1].errors)
+    assert any("Duplicate scenario detected" in e for e in dup_results[1].errors)
+    assert dup_results[2].is_valid is False
+    assert any("Duplicate scenario_id detected" in e for e in dup_results[2].errors)
     assert dup_results[0].uncovered_constraint_ids == ["c_wf"]
 
 

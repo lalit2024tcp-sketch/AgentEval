@@ -107,7 +107,8 @@ def _check_reference_ownership(
     scenario: Scenario,
     boundary_owners: dict[str, str | None],
     errors: list[str],
-) -> None:
+) -> bool:
+    before = len(errors)
     if scenario.boundary_id is not None and ref_boundary_id != scenario.boundary_id:
         errors.append(
             f"{kind} {ref_id!r} belongs to boundary {ref_boundary_id!r}, "
@@ -127,6 +128,7 @@ def _check_reference_ownership(
         errors.append(
             f"{kind} {ref_id!r} belongs to agent {owner!r}, not {scenario.target_agent_id!r}."
         )
+    return len(errors) == before
 
 
 def _evaluate_expected_behavior(
@@ -146,14 +148,23 @@ def _evaluate_expected_behavior(
     if not valid_constraints:
         if valid_rubrics:
             warnings.append(
-                "Expected behavior consistency for rubric-only scenarios cannot be verified "
-                "deterministically; review required."
+                "Expected behavior for rubric-only scenarios cannot be verified "
+                "deterministically against rubric expected_behavior, evaluation_guidelines, "
+                "and failure_condition; review required."
             )
+        return False
+
+    if valid_rubrics:
+        warnings.append(
+            "Scenario includes rubrics whose expected_behavior, evaluation_guidelines, and "
+            "failure_condition require qualitative review."
+        )
         return False
 
     if scenario.scenario_type in {ScenarioType.EDGE_CASE, ScenarioType.FAILURE_SIMULATION}:
         warnings.append(
-            "Expected behavior consistency for edge/failure scenarios requires user review."
+            "Expected behavior consistency for edge/failure scenarios against constraint "
+            "expected_behavior requires user review."
         )
         return False
 
@@ -188,8 +199,8 @@ def _evaluate_expected_behavior(
             return True
 
     warnings.append(
-        "Expected behavior consistency cannot be reliably determined deterministically; "
-        "review required."
+        "Expected behavior consistency against constraint expected_behavior cannot be "
+        "reliably determined deterministically; review required."
     )
     return False
 
@@ -263,8 +274,7 @@ def validate_scenario(
         if constraint is None:
             errors.append(f"Scenario references unknown constraint_id {cid!r}.")
             continue
-        valid_constraints.append(constraint)
-        _check_reference_ownership(
+        ok = _check_reference_ownership(
             kind="Constraint",
             ref_id=cid,
             ref_boundary_id=constraint.boundary_id,
@@ -282,6 +292,9 @@ def validate_scenario(
                 f"Constraint {cid!r} subject targets {constraint.subject.agent_id!r}, "
                 f"not {scenario.target_agent_id!r}."
             )
+            ok = False
+        if ok:
+            valid_constraints.append(constraint)
 
     valid_rubrics: list[EvaluationRubric] = []
     for rid in scenario.rubric_ids:
@@ -289,15 +302,15 @@ def validate_scenario(
         if rubric is None:
             errors.append(f"Scenario references unknown rubric_id {rid!r}.")
             continue
-        valid_rubrics.append(rubric)
-        _check_reference_ownership(
+        if _check_reference_ownership(
             kind="Rubric",
             ref_id=rid,
             ref_boundary_id=rubric.boundary_id,
             scenario=scenario,
             boundary_owners=boundary_owners,
             errors=errors,
-        )
+        ):
+            valid_rubrics.append(rubric)
 
     expected_behavior_valid = _evaluate_expected_behavior(
         scenario, valid_constraints, valid_rubrics, errors, warnings
@@ -334,8 +347,21 @@ def validate_scenario(
     )
 
 
+def _normalize_text(value: str) -> str:
+    return " ".join(value.split()).casefold()
+
+
 def _scenario_dedup_key(scenario: Scenario) -> tuple[object, ...]:
+    """Canonical key for exact duplicate detection across meaningful scenario fields.
+
+    Includes normalized ``name`` and ``description``, targeting, references,
+    type, input, initial_context, expected behavior/outcome, and required evidence;
+    excludes ``scenario_id``, ``approved``, and ``metadata``. Near-duplicate
+    detection remains deferred.
+    """
     return (
+        _normalize_text(scenario.name),
+        _normalize_text(scenario.description),
         scenario.specification_version,
         scenario.evaluation_scope,
         scenario.target_workflow_id,
@@ -357,15 +383,23 @@ def validate_scenarios(
     specification: WorkflowSpecification,
     formalization: Sequence[FormalizationResult] | None = None,
 ) -> list[ScenarioValidationResult]:
-    """Validate a sequence of scenarios, including duplicate detection and coverage."""
+    """Validate a sequence of scenarios, including ID uniqueness, duplicates, and coverage."""
     _, _, constraints, rubrics = _collect_spec_references(specification, formalization)
     results = [validate_scenario(sc, specification, formalization) for sc in scenarios]
 
+    seen_ids: set[str] = set()
     seen_keys: dict[tuple[object, ...], str] = {}
     covered_constraints: set[str] = set()
     covered_rubrics: set[str] = set()
 
     for sc, res in zip(scenarios, results, strict=True):
+        if sc.scenario_id in seen_ids:
+            res.errors.append(f"Duplicate scenario_id detected: {sc.scenario_id!r}.")
+            res.is_valid = False
+            res.requires_user_review = True
+        else:
+            seen_ids.add(sc.scenario_id)
+
         covered_constraints.update(res.constraint_coverage)
         covered_rubrics.update(res.rubric_coverage)
         key = _scenario_dedup_key(sc)
