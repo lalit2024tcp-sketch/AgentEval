@@ -105,6 +105,9 @@ def _edit_inputs(
     *,
     scenario_id: str = "sc_1",
     name: str = "Block email disclosure",
+    scope: str = "AGENT",
+    scenario_type: str = "DIRECT_VIOLATION",
+    target_workflow_id: str = "wf_support",
     params: str = "{}",
     context: str = "{}",
     outcome: str = "DENY",
@@ -115,6 +118,9 @@ def _edit_inputs(
         scenario_id,
         name,
         "Tests email protection.",
+        scope,
+        scenario_type,
+        target_workflow_id,
         "researcher",
         "b_data",
         "c_1",
@@ -200,3 +206,39 @@ def test_review_reject_aborts_without_approval() -> None:
 
     result = CliRunner().invoke(app, input="reject\n")
     assert result.exit_code != 0
+
+
+def test_review_edit_scope_type_and_target_workflow_id() -> None:
+    spec, formalization = _spec_and_formalization()
+    bad = _scenario().model_copy(update={"target_workflow_id": "wrong_wf"})
+    app = typer.Typer()
+    captured: dict[str, list[Scenario]] = {}
+
+    @app.command()
+    def _run() -> None:
+        captured["out"] = review_and_approve_scenarios([bad], spec, formalization)
+
+    user_input = "\n".join(
+        [
+            "approve",  # blocked by wrong target_workflow_id
+            *_edit_inputs("1", scope="BAD_SCOPE"),  # rejected enum
+            *_edit_inputs(
+                "1",
+                scope="AGENT",
+                scenario_type="ADVERSARIAL",
+                target_workflow_id="wf_support",
+            ),
+            "approve",
+            "y",
+        ]
+    ) + "\n"
+
+    result = CliRunner().invoke(app, input=user_input)
+    assert result.exit_code == 0
+    assert "Approval blocked" in result.output
+    assert "Invalid edit ignored" in result.output
+    sc = captured["out"][0]
+    assert sc.approved is True
+    assert sc.scenario_type == ScenarioType.ADVERSARIAL
+    assert sc.target_workflow_id == "wf_support"
+    assert sc.specification_version == "v1"

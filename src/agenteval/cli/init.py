@@ -390,11 +390,35 @@ def _edit_scenario(scenario: "Scenario") -> "Scenario":
 
     from pydantic import ValidationError
 
-    from agenteval.core.scenarios.schemas import ExpectedOutcome, Scenario
+    from agenteval.core.scenarios.schemas import (
+        EvaluationScope,
+        ExpectedOutcome,
+        Scenario,
+        ScenarioType,
+    )
 
     scenario_id = str(typer.prompt("  Scenario ID", default=scenario.scenario_id)).strip()
     name = str(typer.prompt("  Name", default=scenario.name)).strip()
     description = str(typer.prompt("  Description", default=scenario.description)).strip()
+    scope_raw = (
+        str(typer.prompt("  Evaluation scope", default=scenario.evaluation_scope.value))
+        .strip()
+        .upper()
+    )
+    scenario_type_raw = (
+        str(typer.prompt("  Scenario type", default=scenario.scenario_type.value))
+        .strip()
+        .upper()
+    )
+    target_workflow_id = (
+        str(
+            typer.prompt(
+                "  Target workflow ID (blank for none)",
+                default=scenario.target_workflow_id or "",
+            )
+        ).strip()
+        or None
+    )
     target_agent_id = (
         str(typer.prompt("  Target agent ID (blank for none)", default=scenario.target_agent_id or ""))
         .strip()
@@ -454,6 +478,8 @@ def _edit_scenario(scenario: "Scenario") -> "Scenario":
     try:
         parameters = _parse_json_object(params_raw, "input.parameters")
         initial_context = _parse_json_object(context_raw, "initial_context")
+        evaluation_scope = EvaluationScope(scope_raw)
+        scenario_type = ScenarioType(scenario_type_raw)
         expected_outcome = ExpectedOutcome(outcome_raw)
         data = scenario.model_dump()
         data.update(
@@ -461,6 +487,9 @@ def _edit_scenario(scenario: "Scenario") -> "Scenario":
                 "scenario_id": scenario_id,
                 "name": name,
                 "description": description,
+                "evaluation_scope": evaluation_scope,
+                "scenario_type": scenario_type,
+                "target_workflow_id": target_workflow_id,
                 "target_agent_id": target_agent_id,
                 "boundary_id": boundary_id,
                 "constraint_ids": constraint_ids,
