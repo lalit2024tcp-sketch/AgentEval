@@ -15,7 +15,7 @@ class ScenarioError(AgentEvalError):
 
 
 class IntegrationError(AgentEvalError):
-    """Raised when workflow loading, graph inspection, or node mapping fails."""
+    """Raised when workflow loading, graph inspection, node mapping, or external LLM/service integration fails."""
 
 
 class ExecutionError(AgentEvalError):

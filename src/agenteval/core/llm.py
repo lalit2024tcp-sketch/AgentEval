@@ -6,7 +6,7 @@ import httpx
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from agenteval.core.config.settings import Settings, get_settings
-from agenteval.core.exceptions import ConfigurationError, IntegrationError, SpecificationError
+from agenteval.core.exceptions import ConfigurationError, IntegrationError
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -110,7 +110,7 @@ class LLMClient:
             parsed = json.loads(_strip_code_fences(content))
             return response_model.model_validate(parsed)
         except (ValueError, KeyError, IndexError, TypeError, ValidationError) as exc:
-            raise SpecificationError(
+            raise IntegrationError(
                 f"Invalid structured response from LLM provider {self.provider.value!r}: {exc}"
             ) from exc
 

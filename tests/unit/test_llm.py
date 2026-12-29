@@ -5,7 +5,7 @@ import pytest
 from pydantic import BaseModel, SecretStr
 
 from agenteval.core.config.settings import Settings
-from agenteval.core.exceptions import ConfigurationError, IntegrationError, SpecificationError
+from agenteval.core.exceptions import ConfigurationError, IntegrationError
 from agenteval.core.llm import LLMProvider, create_llm_client
 
 
@@ -92,7 +92,7 @@ def test_generate_structured_handles_http_and_invalid_responses() -> None:
 
     with _mock_client(bad_json_handler) as http_client:
         client = create_llm_client(LLMProvider.NVIDIA, settings, http_client=http_client)
-        with pytest.raises(SpecificationError, match="Invalid structured response"):
+        with pytest.raises(IntegrationError, match="Invalid structured response"):
             client.generate_structured(
                 system_prompt="sys",
                 user_prompt="usr",
@@ -111,7 +111,7 @@ def test_generate_structured_rejects_schema_mismatch() -> None:
 
     with _mock_client(invalid_schema_handler) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(SpecificationError, match="Invalid structured response"):
+        with pytest.raises(IntegrationError, match="Invalid structured response"):
             client.generate_structured(
                 system_prompt="sys",
                 user_prompt="usr",
