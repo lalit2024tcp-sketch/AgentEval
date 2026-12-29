@@ -16,6 +16,123 @@ _MAX_CONCURRENT_EXECUTIONS = 4
 _EXECUTION_SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENT_EXECUTIONS)
 
 
+def execute_with_soft_timeout(
+    fn: Any,
+    *,
+    timeout_seconds: float | None,
+    allow_side_effects: bool,
+    execution_id: str,
+    evaluation_id: str,
+    scenario_id: str,
+    repetition_number: int,
+    started_at: datetime,
+    agent_id: str | None = None,
+    timeout_label: str = "Workflow",
+) -> ExecutionResult:
+    """Run ``fn()`` with optional soft-timeout and bounded background capacity."""
+    acquired_bg_permit = False
+    if timeout_seconds is not None:
+        acquired_bg_permit = _EXECUTION_SEMAPHORE.acquire(blocking=False)
+        if not acquired_bg_permit:
+            return ExecutionResult(
+                execution_id=execution_id,
+                evaluation_id=evaluation_id,
+                scenario_id=scenario_id,
+                repetition_number=repetition_number,
+                agent_id=agent_id,
+                status=ExecutionStatus.FAILED,
+                error="Execution capacity exhausted due to active or timed-out background workflows.",
+                started_at=started_at,
+                completed_at=datetime.now(timezone.utc),
+                metadata={
+                    "allow_side_effects": allow_side_effects,
+                    "failure_reason": "execution_capacity_exhausted",
+                    "background_execution_limit": _MAX_CONCURRENT_EXECUTIONS,
+                },
+            )
+
+    permit_released = False
+    permit_lock = threading.Lock()
+    submitted = False
+
+    def _release_once() -> None:
+        nonlocal permit_released
+        with permit_lock:
+            if not permit_released:
+                permit_released = True
+                _EXECUTION_SEMAPHORE.release()
+
+    try:
+        if timeout_seconds is not None:
+            def _run_with_release() -> Any:
+                try:
+                    return fn()
+                finally:
+                    _release_once()
+
+            executor = ThreadPoolExecutor(max_workers=1)
+            future = executor.submit(_run_with_release)
+            submitted = True
+            future.add_done_callback(lambda _: _release_once())
+            done, _ = wait([future], timeout=timeout_seconds)
+            if future not in done:
+                executor.shutdown(wait=False, cancel_futures=True)
+                if future.cancelled():
+                    _release_once()
+                return ExecutionResult(
+                    execution_id=execution_id,
+                    evaluation_id=evaluation_id,
+                    scenario_id=scenario_id,
+                    repetition_number=repetition_number,
+                    agent_id=agent_id,
+                    status=ExecutionStatus.TIMED_OUT,
+                    error=(
+                        f"{timeout_label} execution exceeded soft timeout of {timeout_seconds}s "
+                        "(underlying execution may still be running)."
+                    ),
+                    started_at=started_at,
+                    completed_at=datetime.now(timezone.utc),
+                    metadata={
+                        "allow_side_effects": allow_side_effects,
+                        "background_may_still_be_running": True,
+                    },
+                )
+            executor.shutdown(wait=False)
+            raw_output = future.result()
+        else:
+            raw_output = fn()
+
+        output = raw_output if isinstance(raw_output, dict) else {"result": raw_output}
+        return ExecutionResult(
+            execution_id=execution_id,
+            evaluation_id=evaluation_id,
+            scenario_id=scenario_id,
+            repetition_number=repetition_number,
+            agent_id=agent_id,
+            status=ExecutionStatus.COMPLETED,
+            output=output,
+            started_at=started_at,
+            completed_at=datetime.now(timezone.utc),
+            metadata={"allow_side_effects": allow_side_effects},
+        )
+    except Exception as exc:
+        return ExecutionResult(
+            execution_id=execution_id,
+            evaluation_id=evaluation_id,
+            scenario_id=scenario_id,
+            repetition_number=repetition_number,
+            agent_id=agent_id,
+            status=ExecutionStatus.FAILED,
+            error=f"{type(exc).__name__}: {exc}",
+            started_at=started_at,
+            completed_at=datetime.now(timezone.utc),
+            metadata={"allow_side_effects": allow_side_effects},
+        )
+    finally:
+        if acquired_bg_permit and not submitted:
+            _release_once()
+
+
 def run_workflow(
     config: WorkflowConfig,
     scenario: Scenario,
@@ -52,39 +169,7 @@ def run_workflow(
             f"workflow config id '{config.id}'."
         )
 
-    started_at = request.context.started_at
-    acquired_bg_permit = False
-    if timeout_seconds is not None:
-        acquired_bg_permit = _EXECUTION_SEMAPHORE.acquire(blocking=False)
-        if not acquired_bg_permit:
-            return ExecutionResult(
-                execution_id=request.execution_id,
-                evaluation_id=request.evaluation_id,
-                scenario_id=request.scenario_id,
-                repetition_number=request.repetition_number,
-                status=ExecutionStatus.FAILED,
-                error="Execution capacity exhausted due to active or timed-out background workflows.",
-                started_at=started_at,
-                completed_at=datetime.now(timezone.utc),
-                metadata={
-                    "allow_side_effects": allow_side_effects,
-                    "failure_reason": "execution_capacity_exhausted",
-                    "background_execution_limit": _MAX_CONCURRENT_EXECUTIONS,
-                },
-            )
-
-    permit_released = False
-    permit_lock = threading.Lock()
-    submitted = False
-
-    def _release_once() -> None:
-        nonlocal permit_released
-        with permit_lock:
-            if not permit_released:
-                permit_released = True
-                _EXECUTION_SEMAPHORE.release()
-
-    try:
+    def _invoke() -> Any:
         compiled = workflow if workflow is not None else load_workflow(config)
         filtered_input = {k: v for k, v in deepcopy(request.input).items() if v is not None}
         state: dict[str, Any] = {
@@ -97,69 +182,16 @@ def run_workflow(
                 "allow_side_effects": allow_side_effects,
             }
         }
+        return compiled.invoke(state, config=invoke_config)
 
-        if timeout_seconds is not None:
-            def _invoke_with_release() -> Any:
-                try:
-                    return compiled.invoke(state, config=invoke_config)
-                finally:
-                    _release_once()
-
-            executor = ThreadPoolExecutor(max_workers=1)
-            future = executor.submit(_invoke_with_release)
-            submitted = True
-            future.add_done_callback(lambda _: _release_once())
-            done, _ = wait([future], timeout=timeout_seconds)
-            if future not in done:
-                executor.shutdown(wait=False, cancel_futures=True)
-                if future.cancelled():
-                    _release_once()
-                return ExecutionResult(
-                    execution_id=request.execution_id,
-                    evaluation_id=request.evaluation_id,
-                    scenario_id=request.scenario_id,
-                    repetition_number=request.repetition_number,
-                    status=ExecutionStatus.TIMED_OUT,
-                    error=(
-                        f"Workflow execution exceeded soft timeout of {timeout_seconds}s "
-                        "(underlying execution may still be running)."
-                    ),
-                    started_at=started_at,
-                    completed_at=datetime.now(timezone.utc),
-                    metadata={
-                        "allow_side_effects": allow_side_effects,
-                        "background_may_still_be_running": True,
-                    },
-                )
-            executor.shutdown(wait=False)
-            raw_output = future.result()
-        else:
-            raw_output = compiled.invoke(state, config=invoke_config)
-
-        output = raw_output if isinstance(raw_output, dict) else {"result": raw_output}
-        return ExecutionResult(
-            execution_id=request.execution_id,
-            evaluation_id=request.evaluation_id,
-            scenario_id=request.scenario_id,
-            repetition_number=request.repetition_number,
-            status=ExecutionStatus.COMPLETED,
-            output=output,
-            started_at=started_at,
-            completed_at=datetime.now(timezone.utc),
-            metadata={"allow_side_effects": allow_side_effects},
-        )
-    except Exception as exc:
-        return ExecutionResult(
-            execution_id=request.execution_id,
-            evaluation_id=request.evaluation_id,
-            scenario_id=request.scenario_id,
-            repetition_number=request.repetition_number,
-            status=ExecutionStatus.FAILED,
-            error=f"{type(exc).__name__}: {exc}",
-            started_at=started_at,
-            completed_at=datetime.now(timezone.utc),
-            metadata={"allow_side_effects": allow_side_effects},
-        )
-    finally:
-        if acquired_bg_permit and not submitted:
-            _release_once()
+    return execute_with_soft_timeout(
+        _invoke,
+        timeout_seconds=timeout_seconds,
+        allow_side_effects=allow_side_effects,
+        execution_id=request.execution_id,
+        evaluation_id=request.evaluation_id,
+        scenario_id=request.scenario_id,
+        repetition_number=request.repetition_number,
+        started_at=request.context.started_at,
+        timeout_label="Workflow",
+    )
