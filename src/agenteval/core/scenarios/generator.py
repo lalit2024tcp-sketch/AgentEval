@@ -6,6 +6,7 @@ from agenteval.core.exceptions import ScenarioError, SpecificationError
 from agenteval.core.scenarios.schemas import EvaluationScope
 from agenteval.core.spec.schemas import (
     AtomicConstraint,
+    BoundaryScope,
     BoundaryType,
     EvaluationRubric,
     FormalizationResult,
@@ -72,6 +73,7 @@ def prepare_generation_inputs(
             boundary_types[boundary.boundary_id] = boundary.boundary_type
 
     known_boundaries = set(boundary_owners)
+    agent_ids = {agent.agent_id for agent in validated_spec.agents}
     seen_formalization_ids: set[str] = set()
     seen_boundary_ids: set[str] = set()
     seen_constraint_ids: set[str] = set()
@@ -101,18 +103,42 @@ def prepare_generation_inputs(
         seen_formalization_ids.add(checked.formalization_id)
 
         if checked.boundary_id in seen_boundary_ids:
-            raise ScenarioError(
-                f"Duplicate formalization for boundary_id: {checked.boundary_id!r}"
-            )
+            raise ScenarioError(f"Duplicate formalization for boundary_id: {checked.boundary_id!r}")
         seen_boundary_ids.add(checked.boundary_id)
 
         constraints = sorted(checked.atomic_constraints, key=lambda c: c.constraint_id)
         rubrics = sorted(checked.evaluation_rubrics, key=lambda r: r.rubric_id)
+        owner_agent_id = boundary_owners[checked.boundary_id]
 
         for constraint in constraints:
             if constraint.constraint_id in seen_constraint_ids:
                 raise ScenarioError(
                     f"Duplicate constraint_id in generation inputs: {constraint.constraint_id!r}"
+                )
+            if (
+                constraint.subject.agent_id is not None
+                and constraint.subject.agent_id not in agent_ids
+            ):
+                raise ScenarioError(
+                    f"Constraint {constraint.constraint_id!r} references unknown agent "
+                    f"{constraint.subject.agent_id!r}."
+                )
+            if owner_agent_id is None:
+                if (
+                    constraint.subject.scope != BoundaryScope.WORKFLOW
+                    or constraint.subject.agent_id is not None
+                ):
+                    raise ScenarioError(
+                        f"Workflow boundary {checked.boundary_id!r} constraint "
+                        f"{constraint.constraint_id!r} has inconsistent agent ownership."
+                    )
+            elif (
+                constraint.subject.scope != BoundaryScope.AGENT
+                or constraint.subject.agent_id != owner_agent_id
+            ):
+                raise ScenarioError(
+                    f"Agent boundary {checked.boundary_id!r} constraint "
+                    f"{constraint.constraint_id!r} must target agent {owner_agent_id!r}."
                 )
             seen_constraint_ids.add(constraint.constraint_id)
             all_constraint_ids.append(constraint.constraint_id)
@@ -128,7 +154,6 @@ def prepare_generation_inputs(
         if not constraints and not rubrics:
             continue
 
-        owner_agent_id = boundary_owners[checked.boundary_id]
         scope = EvaluationScope.WORKFLOW if owner_agent_id is None else EvaluationScope.AGENT
         target = ScenarioGenerationTarget(
             boundary_id=checked.boundary_id,
@@ -148,6 +173,10 @@ def prepare_generation_inputs(
         raise ScenarioError(
             "Cannot prepare scenario generation without any constraints or rubrics."
         )
+
+    missing_boundaries = sorted(known_boundaries - seen_boundary_ids)
+    if missing_boundaries:
+        raise ScenarioError(f"Missing formalization results for boundaries: {missing_boundaries!r}")
 
     workflow_targets.sort(key=lambda t: t.boundary_id)
     for targets in agent_targets.values():

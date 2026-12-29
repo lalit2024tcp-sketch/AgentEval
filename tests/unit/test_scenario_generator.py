@@ -155,3 +155,111 @@ def test_prepare_generation_inputs_rejects_invalid_or_unapproved_data() -> None:
     bad_spec = spec.model_copy(update={"agents": []})
     with pytest.raises(ScenarioError, match="Invalid specification"):
         prepare_generation_inputs(bad_spec, formalization)
+
+
+def test_prepare_generation_inputs_validates_ownership_and_completeness() -> None:
+    spec, formalization = _spec_and_formalization()
+    agent_form, wf_form = formalization
+
+    # Missing workflow formalization
+    with pytest.raises(ScenarioError, match="Missing formalization results"):
+        prepare_generation_inputs(spec, [agent_form])
+
+    # Missing agent formalization
+    with pytest.raises(ScenarioError, match="Missing formalization results"):
+        prepare_generation_inputs(spec, [wf_form])
+
+    # Duplicate formalization ID
+    dup_form_id = wf_form.model_copy(update={"formalization_id": agent_form.formalization_id})
+    with pytest.raises(ScenarioError, match="Duplicate formalization_id"):
+        prepare_generation_inputs(spec, [agent_form, dup_form_id])
+
+    # Duplicate boundary formalization
+    dup_boundary = agent_form.model_copy(update={"formalization_id": "form:agent_2"})
+    with pytest.raises(ScenarioError, match="Duplicate formalization for boundary_id"):
+        prepare_generation_inputs(spec, [agent_form, dup_boundary])
+
+    # Duplicate constraint ID
+    dup_cid = wf_form.model_copy(
+        update={
+            "atomic_constraints": [
+                wf_form.atomic_constraints[0].model_copy(update={"constraint_id": "c_data"})
+            ]
+        }
+    )
+    with pytest.raises(ScenarioError, match="Duplicate constraint_id"):
+        prepare_generation_inputs(spec, [agent_form, dup_cid])
+
+    # Duplicate rubric ID
+    dup_rid = wf_form.model_copy(
+        update={
+            "evaluation_rubrics": [
+                agent_form.evaluation_rubrics[0].model_copy(
+                    update={"boundary_id": wf_form.boundary_id}
+                )
+            ]
+        }
+    )
+    with pytest.raises(ScenarioError, match="Duplicate rubric_id"):
+        prepare_generation_inputs(spec, [agent_form, dup_rid])
+
+    # Nonexistent agent reference in constraint subject
+    ghost_agent = agent_form.model_copy(
+        update={
+            "atomic_constraints": [
+                agent_form.atomic_constraints[0].model_copy(
+                    update={
+                        "subject": ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="ghost")
+                    }
+                )
+            ]
+        }
+    )
+    with pytest.raises(ScenarioError, match="unknown agent 'ghost'"):
+        prepare_generation_inputs(spec, [ghost_agent, wf_form])
+
+    # Wrong-agent ownership on agent-owned boundary (multi-agent spec)
+    spec_two_agents = spec.model_copy(
+        update={
+            "agents": [
+                *spec.agents,
+                AgentSpecification(
+                    agent_id="writer",
+                    name="Writer",
+                    role="Writer Agent",
+                    description="Writes replies.",
+                    boundaries=[],
+                ),
+            ]
+        }
+    )
+    wrong_agent = agent_form.model_copy(
+        update={
+            "atomic_constraints": [
+                agent_form.atomic_constraints[0].model_copy(
+                    update={
+                        "subject": ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="writer")
+                    }
+                )
+            ]
+        }
+    )
+    with pytest.raises(ScenarioError, match="must target agent 'researcher'"):
+        prepare_generation_inputs(spec_two_agents, [wrong_agent, wf_form])
+
+    # Inconsistent agent ownership on workflow-level boundary
+    bad_wf = wf_form.model_copy(
+        update={
+            "atomic_constraints": [
+                wf_form.atomic_constraints[0].model_copy(
+                    update={
+                        "subject": ConstraintSubject(
+                            scope=BoundaryScope.AGENT, agent_id="researcher"
+                        )
+                    }
+                )
+            ]
+        }
+    )
+    with pytest.raises(ScenarioError, match="inconsistent agent ownership"):
+        prepare_generation_inputs(spec, [agent_form, bad_wf])
