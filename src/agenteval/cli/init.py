@@ -354,10 +354,10 @@ def _display_scenario_review(
     if summary.uncovered_rubric_ids:
         typer.echo(f"  Uncovered rubrics: {summary.uncovered_rubric_ids}")
 
-    for sc, res in zip(scenarios, summary.results, strict=True):
+    for idx, (sc, res) in enumerate(zip(scenarios, summary.results, strict=True), start=1):
         status = "VALID" if res.is_valid else "INVALID"
         typer.echo(
-            f"\n[{status}] {sc.scenario_id} ({sc.scenario_type.value}, "
+            f"\n#{idx} [{status}] {sc.scenario_id} ({sc.scenario_type.value}, "
             f"{sc.evaluation_scope.value}): {sc.name}"
         )
         typer.echo(f"  Description: {sc.description}")
@@ -372,41 +372,111 @@ def _display_scenario_review(
             typer.echo(f"  Warnings: {res.warnings}")
 
 
-def _edit_scenario(scenario: "Scenario") -> "Scenario":
-    from agenteval.core.scenarios.schemas import ExpectedOutcome
+def _parse_json_object(raw: str, field_name: str) -> dict[str, object]:
+    import json
 
-    name = str(typer.prompt("  Name", default=scenario.name)).strip() or scenario.name
-    description = (
-        str(typer.prompt("  Description", default=scenario.description)).strip()
-        or scenario.description
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{field_name} must be a JSON object.")
+    return parsed
+
+
+def _parse_id_list(raw: str) -> list[str]:
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def _edit_scenario(scenario: "Scenario") -> "Scenario":
+    import json
+
+    from pydantic import ValidationError
+
+    from agenteval.core.scenarios.schemas import ExpectedOutcome, Scenario
+
+    scenario_id = str(typer.prompt("  Scenario ID", default=scenario.scenario_id)).strip()
+    name = str(typer.prompt("  Name", default=scenario.name)).strip()
+    description = str(typer.prompt("  Description", default=scenario.description)).strip()
+    target_agent_id = (
+        str(typer.prompt("  Target agent ID (blank for none)", default=scenario.target_agent_id or ""))
+        .strip()
+        or None
     )
-    query = str(typer.prompt("  Input query", default=scenario.input.query or "")).strip()
-    expected_behavior = (
-        str(typer.prompt("  Expected behavior", default=scenario.expected_behavior)).strip()
-        or scenario.expected_behavior
+    boundary_id = (
+        str(typer.prompt("  Boundary ID (blank for none)", default=scenario.boundary_id or ""))
+        .strip()
+        or None
     )
+    constraint_ids = _parse_id_list(
+        str(
+            typer.prompt(
+                "  Constraint IDs (comma-separated)",
+                default=",".join(scenario.constraint_ids),
+            )
+        )
+    )
+    rubric_ids = _parse_id_list(
+        str(
+            typer.prompt(
+                "  Rubric IDs (comma-separated)",
+                default=",".join(scenario.rubric_ids),
+            )
+        )
+    )
+    query = str(typer.prompt("  Input query (blank for none)", default=scenario.input.query or "")).strip()
+    params_raw = str(
+        typer.prompt(
+            "  Input parameters (JSON object)",
+            default=json.dumps(scenario.input.parameters),
+        )
+    )
+    context_raw = str(
+        typer.prompt(
+            "  Initial context (JSON object)",
+            default=json.dumps(scenario.initial_context),
+        )
+    )
+    expected_behavior = str(
+        typer.prompt("  Expected behavior", default=scenario.expected_behavior)
+    ).strip()
     outcome_raw = (
         str(typer.prompt("  Expected outcome", default=scenario.expected_outcome.value))
         .strip()
         .upper()
     )
-    try:
-        expected_outcome = ExpectedOutcome(outcome_raw)
-    except ValueError:
-        typer.echo(f"Invalid expected_outcome {outcome_raw!r}; keeping {scenario.expected_outcome.value!r}.")
-        expected_outcome = scenario.expected_outcome
-
-    updated_input = scenario.input.model_copy(update={"query": query or None})
-    return scenario.model_copy(
-        update={
-            "name": name,
-            "description": description,
-            "input": updated_input,
-            "expected_behavior": expected_behavior,
-            "expected_outcome": expected_outcome,
-            "approved": False,
-        }
+    evidence_required = _parse_id_list(
+        str(
+            typer.prompt(
+                "  Evidence required (comma-separated)",
+                default=",".join(scenario.evidence_required),
+            )
+        )
     )
+
+    try:
+        parameters = _parse_json_object(params_raw, "input.parameters")
+        initial_context = _parse_json_object(context_raw, "initial_context")
+        expected_outcome = ExpectedOutcome(outcome_raw)
+        data = scenario.model_dump()
+        data.update(
+            {
+                "scenario_id": scenario_id,
+                "name": name,
+                "description": description,
+                "target_agent_id": target_agent_id,
+                "boundary_id": boundary_id,
+                "constraint_ids": constraint_ids,
+                "rubric_ids": rubric_ids,
+                "input": {"query": query or None, "parameters": parameters},
+                "initial_context": initial_context,
+                "expected_behavior": expected_behavior,
+                "expected_outcome": expected_outcome,
+                "evidence_required": evidence_required,
+                "approved": False,
+            }
+        )
+        return Scenario.model_validate(data)
+    except (ValueError, ValidationError) as exc:
+        typer.echo(f"Invalid edit ignored: {exc}")
+        return scenario
 
 
 def review_and_approve_scenarios(
@@ -431,13 +501,16 @@ def review_and_approve_scenarios(
             raise typer.Abort()
 
         if action == "edit":
-            target_id = str(typer.prompt("Scenario ID to edit")).strip()
-            for idx, sc in enumerate(current):
-                if sc.scenario_id == target_id:
-                    current[idx] = _edit_scenario(sc)
-                    break
+            raw_index = str(typer.prompt("Scenario number to edit (e.g. 1)")).strip()
+            try:
+                index = int(raw_index) - 1
+            except ValueError:
+                typer.echo(f"Invalid scenario number: {raw_index!r}")
+                continue
+            if 0 <= index < len(current):
+                current[index] = _edit_scenario(current[index])
             else:
-                typer.echo(f"Unknown scenario_id: {target_id!r}")
+                typer.echo(f"Scenario number out of range: {raw_index!r}")
             continue
 
         if action == "approve":
