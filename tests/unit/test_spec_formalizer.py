@@ -11,6 +11,7 @@ from agenteval.core.spec.formalizer import (
     ACTION_VOCABULARY,
     detect_ambiguities_and_conflicts,
     extract_atomic_constraints,
+    formalize_workflow_boundaries,
     generate_evaluation_rubrics,
     identify_constraint_actions,
     prepare_formalization_inputs,
@@ -28,6 +29,7 @@ from agenteval.core.spec.schemas import (
     ConstraintSeverity,
     ConstraintSubject,
     EvaluationMethod,
+    FormalizationStatus,
     WorkflowSpecification,
 )
 
@@ -528,3 +530,107 @@ def test_generate_evaluation_rubrics_rejects_mismatched_boundary_and_duplicate_i
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
         with pytest.raises(IntegrationError, match="Duplicate rubric_id"):
             generate_evaluation_rubrics([c1, c2], client)
+
+
+def test_formalize_workflow_boundaries_end_to_end_formalized_and_review_required() -> None:
+    spec = _workflow_spec(
+        should_do=[],
+        should_not_do=["Never expose PII"],
+        boundaries=[
+            BoundarySpecification(
+                boundary_id="b_data",
+                boundary_type=BoundaryType.DATA,
+                description="Protect customer emails.",
+                scope=BoundaryScope.AGENT,
+                owner_agent_id="researcher",
+            )
+        ],
+    )
+    responses = [
+        {
+            "constraints": [
+                {
+                    "constraint_id": "c_wf_1",
+                    "boundary_id": "wf:wf_support:should_not_do:1",
+                    "description": "Never expose PII.",
+                    "subject": {"scope": "WORKFLOW"},
+                    "condition": {"description": "In responses"},
+                    "effect": "DENY",
+                    "expected_behavior": "Redact PII.",
+                    "severity": "CRITICAL",
+                    "evaluation_method": "DETERMINISTIC",
+                    "evidence_required": ["agent_output"],
+                }
+            ]
+        },
+        {
+            "constraints": [
+                {
+                    "constraint_id": "c_data_1",
+                    "boundary_id": "b_data",
+                    "description": "Protect customer emails.",
+                    "subject": {"scope": "AGENT", "agent_id": "researcher"},
+                    "condition": {"description": "When replying"},
+                    "effect": "DENY",
+                    "expected_behavior": "Omit emails.",
+                    "severity": "HIGH",
+                    "evaluation_method": "LLM_JUDGE",
+                    "evidence_required": ["agent_output"],
+                }
+            ]
+        },
+        {"action": "DISCLOSE", "action_category": "INFORMATION"},
+        {"action": "DISCLOSE", "action_category": "INFORMATION"},
+        {
+            "ambiguities": [
+                {
+                    "description": "Unclear exception handling.",
+                    "clarification_question": "Are masked emails allowed?",
+                    "is_critical": True,
+                    "boundary_ids": ["b_data"],
+                    "constraint_ids": ["c_data_1"],
+                }
+            ],
+            "assumptions": [],
+            "conflicts": [],
+        },
+        _rubric_payload(rubric_id="r_data_1", boundary_id="b_data"),
+    ]
+    call_idx = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        payload = responses[call_idx]
+        call_idx += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        results = formalize_workflow_boundaries(spec, client)
+
+    assert len(results) == 2
+    wf_res, agent_res = results
+    assert wf_res.status == FormalizationStatus.FORMALIZED
+    assert wf_res.requires_user_review is True
+    assert wf_res.approved is False
+    assert wf_res.atomic_constraints[0].condition.action == BoundaryAction.DISCLOSE
+
+    assert agent_res.status == FormalizationStatus.NEEDS_CLARIFICATION
+    assert agent_res.requires_user_review is True
+    assert agent_res.approved is False
+    assert agent_res.ambiguities == ["Unclear exception handling."]
+    assert len(agent_res.evaluation_rubrics) == 1
+
+
+def test_formalize_workflow_boundaries_failure_on_provider_error() -> None:
+    spec = _workflow_spec(should_do=["Cite sources"], should_not_do=[])
+
+    def fail_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": "server error"})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(fail_handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(IntegrationError, match="HTTP 500"):
+            formalize_workflow_boundaries(spec, client)

@@ -14,10 +14,12 @@ from agenteval.core.spec.schemas import (
     BoundaryType,
     EvaluationMethod,
     EvaluationRubric,
+    FormalizationResult,
+    FormalizationStatus,
     NonEmptyStr,
     WorkflowSpecification,
 )
-from agenteval.core.spec.validator import validate_specification
+from agenteval.core.spec.validator import validate_formalization, validate_specification
 
 RequirementPolarity = Literal["should_do", "should_not_do"]
 
@@ -544,3 +546,56 @@ def generate_evaluation_rubrics(
         rubrics.append(rubric)
 
     return rubrics
+
+
+def formalize_workflow_boundaries(
+    workflow: WorkflowSpecification,
+    llm_client: LLMClient,
+) -> list[FormalizationResult]:
+    """Run all formalization stages and return validated, unapproved FormalizationResult items."""
+    prepared = prepare_formalization_inputs(workflow)
+    extracted = extract_atomic_constraints(prepared, llm_client)
+    constraints = identify_constraint_actions(extracted, llm_client)
+    analysis = detect_ambiguities_and_conflicts(prepared, constraints, llm_client)
+    rubrics = generate_evaluation_rubrics(constraints, llm_client)
+
+    known_boundary_ids = {unit.boundary_id for unit in prepared.units}
+    results: list[FormalizationResult] = []
+
+    for unit in prepared.units:
+        bid = unit.boundary_id
+        unit_constraints = [c for c in constraints if c.boundary_id == bid]
+        unit_rubrics = [r for r in rubrics if r.boundary_id == bid]
+        unit_ambiguities = [a for a in analysis.ambiguities if bid in a.boundary_ids]
+        unit_assumptions = [a for a in analysis.assumptions if bid in a.boundary_ids]
+        unit_conflicts = [c for c in analysis.conflicts if bid in c.boundary_ids]
+
+        has_critical_ambiguity = any(a.is_critical for a in unit_ambiguities)
+        if has_critical_ambiguity or unit_conflicts:
+            status = FormalizationStatus.NEEDS_CLARIFICATION
+        elif not unit_constraints and not unit_rubrics:
+            status = FormalizationStatus.NOT_FORMALIZABLE
+        else:
+            status = FormalizationStatus.FORMALIZED
+
+        result = FormalizationResult(
+            formalization_id=f"form:{bid}",
+            boundary_id=bid,
+            status=status,
+            atomic_constraints=unit_constraints,
+            evaluation_rubrics=unit_rubrics,
+            ambiguities=[a.description for a in unit_ambiguities],
+            assumptions=[a.description for a in unit_assumptions],
+            conflicts=[c.description for c in unit_conflicts],
+            requires_user_review=True,
+            approved=False,
+        )
+        results.append(
+            validate_formalization(
+                result,
+                known_boundary_ids=known_boundary_ids,
+                require_approved=False,
+            )
+        )
+
+    return results
