@@ -183,18 +183,3 @@ class ExecutionEvent(_StrictRunnerModel):
         if self.parent_event_id is not None and self.parent_event_id == self.event_id:
             raise ValueError("parent_event_id cannot reference the event itself.")
         return self
-
-
-class ScenarioExecutionSummary(_StrictRunnerModel):
-    """Aggregated execution counts and rates across repetitions for a scenario."""
-
-    evaluation_id: NonEmptyStr
-    scenario_id: NonEmptyStr
-    total_executions: int = Field(ge=1)
-    completed_count: int = Field(ge=0)
-    failed_count: int = Field(ge=0)
-    timed_out_count: int = Field(ge=0)
-    cancelled_count: int = Field(ge=0)
-    completion_rate: float = Field(ge=0.0, le=1.0)
-    failure_rate: float = Field(ge=0.0, le=1.0)
-    results: list[ExecutionResult] = Field(min_length=1)
