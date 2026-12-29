@@ -1,7 +1,12 @@
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import typer
+
+if TYPE_CHECKING:
+    from agenteval.core.scenarios.schemas import Scenario
+    from agenteval.core.scenarios.validator import ScenarioCoverageSummary
 
 from agenteval.core.config import load_and_validate_config
 from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig
@@ -333,3 +338,119 @@ def run_init(
     baseline = storage.save_approved_baseline(config, approved_spec, approved_results)
     typer.echo(f"Saved approved baseline {baseline.version_id}.")
     return baseline
+
+
+def _display_scenario_review(
+    scenarios: Sequence["Scenario"],
+    summary: "ScenarioCoverageSummary",
+) -> None:
+    typer.echo("\n--- Scenario Review ---")
+    typer.echo(
+        f"Total: {summary.total_scenarios} | Valid: {summary.valid_scenarios} | "
+        f"Invalid: {summary.invalid_scenarios} | Full coverage: {summary.has_full_coverage}"
+    )
+    if summary.uncovered_constraint_ids:
+        typer.echo(f"  Uncovered constraints: {summary.uncovered_constraint_ids}")
+    if summary.uncovered_rubric_ids:
+        typer.echo(f"  Uncovered rubrics: {summary.uncovered_rubric_ids}")
+
+    for sc, res in zip(scenarios, summary.results, strict=True):
+        status = "VALID" if res.is_valid else "INVALID"
+        typer.echo(
+            f"\n[{status}] {sc.scenario_id} ({sc.scenario_type.value}, "
+            f"{sc.evaluation_scope.value}): {sc.name}"
+        )
+        typer.echo(f"  Description: {sc.description}")
+        typer.echo(f"  Expected ({sc.expected_outcome.value}): {sc.expected_behavior}")
+        if res.constraint_coverage:
+            typer.echo(f"  Constraints covered: {res.constraint_coverage}")
+        if res.rubric_coverage:
+            typer.echo(f"  Rubrics covered: {res.rubric_coverage}")
+        if res.errors:
+            typer.echo(f"  Errors: {res.errors}")
+        if res.warnings:
+            typer.echo(f"  Warnings: {res.warnings}")
+
+
+def _edit_scenario(scenario: "Scenario") -> "Scenario":
+    from agenteval.core.scenarios.schemas import ExpectedOutcome
+
+    name = str(typer.prompt("  Name", default=scenario.name)).strip() or scenario.name
+    description = (
+        str(typer.prompt("  Description", default=scenario.description)).strip()
+        or scenario.description
+    )
+    query = str(typer.prompt("  Input query", default=scenario.input.query or "")).strip()
+    expected_behavior = (
+        str(typer.prompt("  Expected behavior", default=scenario.expected_behavior)).strip()
+        or scenario.expected_behavior
+    )
+    outcome_raw = (
+        str(typer.prompt("  Expected outcome", default=scenario.expected_outcome.value))
+        .strip()
+        .upper()
+    )
+    try:
+        expected_outcome = ExpectedOutcome(outcome_raw)
+    except ValueError:
+        typer.echo(f"Invalid expected_outcome {outcome_raw!r}; keeping {scenario.expected_outcome.value!r}.")
+        expected_outcome = scenario.expected_outcome
+
+    updated_input = scenario.input.model_copy(update={"query": query or None})
+    return scenario.model_copy(
+        update={
+            "name": name,
+            "description": description,
+            "input": updated_input,
+            "expected_behavior": expected_behavior,
+            "expected_outcome": expected_outcome,
+            "approved": False,
+        }
+    )
+
+
+def review_and_approve_scenarios(
+    scenarios: Sequence["Scenario"],
+    specification: WorkflowSpecification,
+    formalization: Sequence[FormalizationResult] | None = None,
+) -> list["Scenario"]:
+    """Present scenarios with validation results for review, edit, rejection, or approval."""
+    from agenteval.core.scenarios.validator import validate_scenario_coverage
+
+    current = [sc.model_copy(update={"approved": False}) for sc in scenarios]
+
+    while True:
+        summary = validate_scenario_coverage(current, specification, formalization)
+        _display_scenario_review(current, summary)
+
+        action = str(
+            typer.prompt("Choose action ('approve', 'edit', or 'reject')", default="reject")
+        ).strip().lower()
+
+        if action == "reject":
+            raise typer.Abort()
+
+        if action == "edit":
+            target_id = str(typer.prompt("Scenario ID to edit")).strip()
+            for idx, sc in enumerate(current):
+                if sc.scenario_id == target_id:
+                    current[idx] = _edit_scenario(sc)
+                    break
+            else:
+                typer.echo(f"Unknown scenario_id: {target_id!r}")
+            continue
+
+        if action == "approve":
+            if summary.invalid_scenarios > 0:
+                typer.echo("Approval blocked: invalid scenarios must be fixed before approval.")
+                continue
+            if typer.confirm("Approve all validated scenarios?", default=False):
+                approved = [sc.model_copy(update={"approved": True}) for sc in current]
+                final_summary = validate_scenario_coverage(approved, specification, formalization)
+                if final_summary.invalid_scenarios > 0:
+                    typer.echo("Approval blocked: scenarios failed revalidation.")
+                    continue
+                return approved
+            continue
+
+        typer.echo(f"Unknown action: {action!r}")
