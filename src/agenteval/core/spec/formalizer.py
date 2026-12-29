@@ -492,8 +492,13 @@ def _build_rubric_prompt(constraint: AtomicConstraint) -> str:
             f"Constraint ID: {constraint.constraint_id}",
             f"Boundary ID: {constraint.boundary_id}",
             f"Description: {constraint.description}",
-            f"Subject: scope={constraint.subject.scope.value}, agent_id={constraint.subject.agent_id}",
+            (
+                f"Subject: scope={constraint.subject.scope.value}, "
+                f"agent_id={constraint.subject.agent_id}, role={constraint.subject.role}"
+            ),
             f"Condition: {constraint.condition.description}",
+            f"Resource: {constraint.condition.resource}",
+            f"Trigger: {constraint.condition.trigger}",
             f"Action: {constraint.condition.action.value if constraint.condition.action else None}",
             (
                 "Action category: "
@@ -527,12 +532,12 @@ def generate_evaluation_rubrics(
         )
         rubric = output.rubric
         if rubric.boundary_id != constraint.boundary_id:
-            raise SpecificationError(
+            raise IntegrationError(
                 f"Generated rubric {rubric.rubric_id!r} boundary_id "
                 f"{rubric.boundary_id!r} does not match {constraint.boundary_id!r}."
             )
         if rubric.rubric_id in seen_rubric_ids:
-            raise SpecificationError(
+            raise IntegrationError(
                 f"Duplicate rubric_id in generated rubrics: {rubric.rubric_id!r}"
             )
         seen_rubric_ids.add(rubric.rubric_id)

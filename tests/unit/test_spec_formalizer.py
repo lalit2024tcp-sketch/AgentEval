@@ -491,6 +491,9 @@ def test_generate_evaluation_rubrics_for_applicable_constraints() -> None:
 
     assert len(prompts_seen) == 1
     assert "Action: DISCLOSE" in prompts_seen[0]
+    assert "role=Research Agent" in prompts_seen[0]
+    assert "Resource: email" in prompts_seen[0]
+    assert "Trigger: user_query" in prompts_seen[0]
     assert len(rubrics) == 1
     assert rubrics[0].rubric_id == "r_1"
     assert rubrics[0].boundary_id == "b_data"
@@ -513,7 +516,7 @@ def test_generate_evaluation_rubrics_rejects_mismatched_boundary_and_duplicate_i
 
     with httpx.Client(transport=httpx.MockTransport(bad_boundary_handler)) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(SpecificationError, match="does not match 'b_data'"):
+        with pytest.raises(IntegrationError, match="does not match 'b_data'"):
             generate_evaluation_rubrics([c1], client)
 
     def dup_id_handler(_: httpx.Request) -> httpx.Response:
@@ -523,5 +526,5 @@ def test_generate_evaluation_rubrics_rejects_mismatched_boundary_and_duplicate_i
 
     with httpx.Client(transport=httpx.MockTransport(dup_id_handler)) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(SpecificationError, match="Duplicate rubric_id"):
+        with pytest.raises(IntegrationError, match="Duplicate rubric_id"):
             generate_evaluation_rubrics([c1, c2], client)
