@@ -248,3 +248,9 @@ def test_run_agent_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
         ExecutionEventType.AGENT_STARTED,
         ExecutionEventType.TERMINATION,
     ]
+    assert res.events[-1].status == ExecutionStatus.CANCELLED
+    assert res.events[-1].metadata["failure_reason"] == res.metadata["failure_reason"]
+    assert (
+        res.events[-1].metadata["background_may_still_be_running"]
+        == res.metadata["background_may_still_be_running"]
+    )

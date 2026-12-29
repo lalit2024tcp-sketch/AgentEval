@@ -393,26 +393,24 @@ def test_cancellation_capacity_exhaustion_recovery_and_completion_precedence() -
     started_all = threading.Event()
 
     class _StartedBlockedWorkflow(_BlockedWorkflow):
+        def __init__(self, cancel_ev: threading.Event) -> None:
+            self._cancel_ev = cancel_ev
+
         def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
-            nonlocal started_count
-            with done_lock:
-                started_count += 1
-                if started_count == 4:
-                    started_all.set()
+            self._cancel_ev.set()
             return super().invoke(state, config)
 
     try:
         results = []
         for i in range(5):
             ev = threading.Event()
-            threading.Timer(0.01, ev.set).start()
             results.append(
                 run_workflow(
                     cfg,
                     _scenario(),
                     evaluation_id="eval_1",
                     repetition_number=i + 1,
-                    workflow=_StartedBlockedWorkflow(),  # type: ignore[arg-type]
+                    workflow=_StartedBlockedWorkflow(ev),  # type: ignore[arg-type]
                     cancel_event=ev,
                 )
             )

@@ -344,9 +344,10 @@ def run_workflow(
 
     - ``timeout_seconds`` is a **soft timeout**: the runner stops waiting and returns
       ``TIMED_OUT``, while the underlying workflow may continue running.
-    - Bounded execution capacity applies to concurrent timeout-enabled executions
-      (including those that complete within their timeout) to prevent unbounded
-      background threads from repeated timeouts; when exhausted, ``FAILED`` is returned.
+    - Bounded execution capacity applies to concurrent timeout-enabled and
+      cancellation-enabled executions (including those that complete within their
+      timeout) to prevent unbounded background threads; when exhausted, ``FAILED``
+      is returned.
     - ``allow_side_effects`` is passed in ``config["configurable"]["allow_side_effects"]``
       (default ``False``) as a cooperative workflow contract, not a technical sandbox.
     - ``None`` input fields are treated as unspecified and preserve ``initial_context``.
