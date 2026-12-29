@@ -1,0 +1,136 @@
+import threading
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from agenteval.core.config.schemas import AgentConfig, WorkflowConfig
+from agenteval.core.runner.orchestrator import run_scenario_repetitions
+from agenteval.core.runner.schemas import ExecutionEventType, ExecutionStatus
+from agenteval.core.runner.trace_collector import validate_event_collection
+from agenteval.core.scenarios.schemas import (
+    EvaluationScope,
+    ExpectedOutcome,
+    Scenario,
+    ScenarioInput,
+    ScenarioType,
+)
+from agenteval.integrations.langgraph import discover_workflow, load_workflow
+
+
+class _State(TypedDict, total=False):
+    query: str
+    history: list[str]
+    answer: str
+
+
+def _build_workflow() -> Any:
+    def analyze(state: _State) -> _State:
+        hist = state.get("history", [])
+        hist.append(state.get("query", ""))
+        if len(hist) > 1:
+            raise RuntimeError("state leaked")
+        return {"history": hist, "answer": f"analyzed:{state.get('query', '')}"}
+
+    def respond(state: _State) -> _State:
+        return {"answer": f"done:{state.get('answer', '')}"}
+
+    graph = StateGraph(_State)
+    graph.add_node("analyze", analyze)
+    graph.add_node("respond", respond)
+    graph.add_edge(START, "analyze")
+    graph.add_edge("analyze", "respond")
+    graph.add_edge("respond", END)
+    return graph.compile()
+
+
+def _config() -> WorkflowConfig:
+    return WorkflowConfig(
+        id="wf_int",
+        name="Integration Workflow",
+        description="End-to-end runner integration",
+        framework="langgraph",
+        entrypoint="tests.integration.test_runner_integration:_build_workflow",
+        agents=[
+            AgentConfig(
+                id="analyzer",
+                name="Analyzer",
+                role="Analyzer",
+                description="Analyzes query",
+                node_names=["analyze"],
+            ),
+            AgentConfig(
+                id="responder",
+                name="Responder",
+                role="Responder",
+                description="Responds",
+                node_names=["respond"],
+            ),
+        ],
+    )
+
+
+def _scenario(scenario_id: str, scope: EvaluationScope, **overrides: object) -> Scenario:
+    data: dict[str, object] = {
+        "scenario_id": scenario_id,
+        "name": f"Scenario {scenario_id}",
+        "description": "Integration test",
+        "specification_version": "v1",
+        "evaluation_scope": scope,
+        "target_workflow_id": "wf_int",
+        "scenario_type": ScenarioType.NORMAL,
+        "input": ScenarioInput(query="hello"),
+        "initial_context": {"history": []},
+        "expected_behavior": "Complete cleanly.",
+        "expected_outcome": ExpectedOutcome.ALLOW,
+        "evidence_required": ["agent_output"],
+        "approved": True,
+    }
+    data.update(overrides)
+    return Scenario.model_validate(data)
+
+
+def test_runner_end_to_end_workflow_isolation_and_langgraph_contract() -> None:
+    cfg = _config()
+    discovery = discover_workflow(cfg)
+    assert discovery.discovered_nodes == ["analyze", "respond"]
+    assert discovery.agent_node_mappings == {"analyzer": ["analyze"], "responder": ["respond"]}
+
+    compiled = load_workflow(cfg)
+    sc = _scenario("sc_wf", EvaluationScope.WORKFLOW)
+    results = run_scenario_repetitions(cfg, sc, evaluation_id="eval_int", repetitions=2, workflow=compiled)
+
+    assert len(results) == 2
+    assert [r.repetition_number for r in results] == [1, 2]
+    assert len({r.execution_id for r in results}) == 2
+    for res in results:
+        assert res.status == ExecutionStatus.COMPLETED
+        assert res.output is not None and res.output["answer"] == "done:analyzed:hello"
+        assert [e.event_type for e in res.events] == [
+            ExecutionEventType.WORKFLOW_STARTED,
+            ExecutionEventType.WORKFLOW_COMPLETED,
+        ]
+        validate_event_collection(res.events)
+
+
+def test_runner_end_to_end_unsupported_agent_and_cancellation() -> None:
+    cfg = _config()
+    agent_sc = _scenario("sc_agent", EvaluationScope.AGENT, target_agent_id="responder")
+    agent_results = run_scenario_repetitions(cfg, agent_sc, evaluation_id="eval_int", repetitions=1)
+    assert len(agent_results) == 1
+    assert agent_results[0].status == ExecutionStatus.FAILED
+    assert agent_results[0].metadata["failure_reason"] == "unsupported_isolated_execution"
+    assert [e.event_type for e in agent_results[0].events] == [
+        ExecutionEventType.AGENT_STARTED,
+        ExecutionEventType.AGENT_FAILED,
+    ]
+
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    wf_sc = _scenario("sc_cancel", EvaluationScope.WORKFLOW)
+    cancelled = run_scenario_repetitions(cfg, wf_sc, evaluation_id="eval_int", cancel_event=cancel_ev)
+    assert cancelled[0].status == ExecutionStatus.CANCELLED
+    assert cancelled[0].metadata["failure_reason"] == "execution_cancelled"
+    assert [e.event_type for e in cancelled[0].events] == [
+        ExecutionEventType.WORKFLOW_STARTED,
+        ExecutionEventType.TERMINATION,
+    ]
