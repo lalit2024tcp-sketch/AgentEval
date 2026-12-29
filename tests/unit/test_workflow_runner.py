@@ -135,9 +135,51 @@ def test_run_workflow_timeout() -> None:
         workflow=_SlowWorkflow(),  # type: ignore[arg-type]
     )
     assert result.status == ExecutionStatus.TIMED_OUT
-    assert result.error is not None and "timed out" in result.error
+    assert result.error is not None and "soft timeout" in result.error
     assert result.completed_at is not None and result.completed_at >= result.started_at
     assert result.metadata["background_may_still_be_running"] is True
+    time.sleep(0.22)
+
+
+def test_run_workflow_timeout_error_from_workflow_is_failed() -> None:
+    class _TimeoutRaisingWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            raise TimeoutError("downstream API timed out")
+
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    result = run_workflow(
+        cfg,
+        _scenario(),
+        evaluation_id="eval_1",
+        timeout_seconds=1.0,
+        workflow=_TimeoutRaisingWorkflow(),  # type: ignore[arg-type]
+    )
+    assert result.status == ExecutionStatus.FAILED
+    assert result.error == "TimeoutError: downstream API timed out"
+
+
+def test_run_workflow_capacity_exhaustion_on_repeated_timeouts() -> None:
+    class _SlowWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            time.sleep(0.15)
+            return {"answer": "late"}
+
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    results = [
+        run_workflow(
+            cfg,
+            _scenario(),
+            evaluation_id="eval_1",
+            repetition_number=i + 1,
+            timeout_seconds=0.01,
+            workflow=_SlowWorkflow(),  # type: ignore[arg-type]
+        )
+        for i in range(5)
+    ]
+    assert all(r.status == ExecutionStatus.TIMED_OUT for r in results[:4])
+    assert results[4].status == ExecutionStatus.FAILED
+    assert results[4].error is not None and "capacity exhausted" in results[4].error.lower()
+    time.sleep(0.2)
 
 
 def test_run_workflow_preserves_context_and_propagates_side_effects() -> None:

@@ -1,6 +1,7 @@
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from concurrent.futures import ThreadPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime, timezone
+import threading
 from typing import Any
 
 from langgraph.pregel import Pregel
@@ -10,6 +11,9 @@ from agenteval.core.runner.context_manager import prepare_execution_request
 from agenteval.core.runner.schemas import ExecutionResult, ExecutionStatus
 from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
 from agenteval.integrations.langgraph.workflow_loader import load_workflow
+
+_MAX_CONCURRENT_EXECUTIONS = 4
+_EXECUTION_SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENT_EXECUTIONS)
 
 
 def run_workflow(
@@ -24,9 +28,13 @@ def run_workflow(
 ) -> ExecutionResult:
     """Execute a compiled LangGraph workflow for a single scenario repetition.
 
-    ``allow_side_effects`` is passed in ``config["configurable"]["allow_side_effects"]``
-    (default ``False``) as a cooperative workflow contract; the runner does not
-    technically sandbox or block side effects inside user workflow code.
+    - ``timeout_seconds`` is a **soft timeout**: the runner stops waiting and returns
+      ``TIMED_OUT``, while the underlying workflow may continue running.
+    - Bounded execution capacity prevents unbounded background threads from repeated
+      timeouts; when capacity is exhausted, ``FAILED`` is returned immediately.
+    - ``allow_side_effects`` is passed in ``config["configurable"]["allow_side_effects"]``
+      (default ``False``) as a cooperative workflow contract, not a technical sandbox.
+    - ``None`` input fields are treated as unspecified and preserve ``initial_context``.
     """
     request = prepare_execution_request(
         scenario=scenario,
@@ -44,9 +52,22 @@ def run_workflow(
         )
 
     started_at = request.context.started_at
+    if not _EXECUTION_SEMAPHORE.acquire(blocking=False):
+        return ExecutionResult(
+            execution_id=request.execution_id,
+            evaluation_id=request.evaluation_id,
+            scenario_id=request.scenario_id,
+            repetition_number=request.repetition_number,
+            status=ExecutionStatus.FAILED,
+            error="Execution capacity exhausted due to active or timed-out background workflows.",
+            started_at=started_at,
+            completed_at=datetime.now(timezone.utc),
+            metadata={"allow_side_effects": allow_side_effects},
+        )
+
+    released_by_worker = False
     try:
         compiled = workflow if workflow is not None else load_workflow(config)
-        # Non-None scenario input fields override initial_state; unset/None fields do not.
         filtered_input = {k: v for k, v in deepcopy(request.input).items() if v is not None}
         state: dict[str, Any] = {
             **deepcopy(request.context.initial_state),
@@ -58,12 +79,19 @@ def run_workflow(
                 "allow_side_effects": allow_side_effects,
             }
         }
+
         if timeout_seconds is not None:
+            def _invoke_with_release() -> Any:
+                try:
+                    return compiled.invoke(state, config=invoke_config)
+                finally:
+                    _EXECUTION_SEMAPHORE.release()
+
             executor = ThreadPoolExecutor(max_workers=1)
-            future = executor.submit(compiled.invoke, state, config=invoke_config)
-            try:
-                raw_output = future.result(timeout=timeout_seconds)
-            except FuturesTimeoutError:
+            future = executor.submit(_invoke_with_release)
+            released_by_worker = True
+            done, _ = wait([future], timeout=timeout_seconds)
+            if future not in done:
                 executor.shutdown(wait=False, cancel_futures=True)
                 return ExecutionResult(
                     execution_id=request.execution_id,
@@ -72,8 +100,8 @@ def run_workflow(
                     repetition_number=request.repetition_number,
                     status=ExecutionStatus.TIMED_OUT,
                     error=(
-                        f"Workflow execution timed out after {timeout_seconds}s "
-                        "(underlying execution may still be running in the background)."
+                        f"Workflow execution exceeded soft timeout of {timeout_seconds}s "
+                        "(underlying execution may still be running)."
                     ),
                     started_at=started_at,
                     completed_at=datetime.now(timezone.utc),
@@ -83,6 +111,7 @@ def run_workflow(
                     },
                 )
             executor.shutdown(wait=False)
+            raw_output = future.result()
         else:
             raw_output = compiled.invoke(state, config=invoke_config)
 
@@ -110,3 +139,6 @@ def run_workflow(
             completed_at=datetime.now(timezone.utc),
             metadata={"allow_side_effects": allow_side_effects},
         )
+    finally:
+        if not released_by_worker:
+            _EXECUTION_SEMAPHORE.release()
