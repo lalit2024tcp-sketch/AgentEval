@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     )
 
     groq_api_key: SecretStr | None = None
+    nvidia_api_key: SecretStr | None = None
     log_level: str = "INFO"
 
     @field_validator("log_level")

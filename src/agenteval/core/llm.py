@@ -1,0 +1,148 @@
+import json
+from enum import StrEnum
+from typing import TypeVar
+
+import httpx
+from pydantic import BaseModel, SecretStr, ValidationError
+
+from agenteval.core.config.settings import Settings, get_settings
+from agenteval.core.exceptions import ConfigurationError, SpecificationError
+
+T = TypeVar("T", bound=BaseModel)
+
+
+class LLMProvider(StrEnum):
+    GROQ = "groq"
+    NVIDIA = "nvidia"
+
+
+_PROVIDER_DEFAULTS: dict[LLMProvider, tuple[str, str]] = {
+    LLMProvider.GROQ: (
+        "https://api.groq.com/openai/v1/chat/completions",
+        "llama-3.3-70b-versatile",
+    ),
+    LLMProvider.NVIDIA: (
+        "https://integrate.api.nvidia.com/v1/chat/completions",
+        "meta/llama-3.3-70b-instruct",
+    ),
+}
+
+
+def _strip_code_fences(text: str) -> str:
+    stripped = text.strip()
+    if stripped.startswith("```"):
+        lines = stripped.splitlines()
+        if len(lines) >= 2 and lines[-1].strip() == "```":
+            return "\n".join(lines[1:-1]).strip()
+    return stripped
+
+
+class LLMClient:
+    """Minimal OpenAI-compatible client for Groq and NVIDIA structured outputs."""
+
+    def __init__(
+        self,
+        *,
+        provider: LLMProvider,
+        api_key: str | SecretStr,
+        model: str | None = None,
+        timeout: float = 30.0,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        endpoint, default_model = _PROVIDER_DEFAULTS[provider]
+        secret = api_key.get_secret_value() if isinstance(api_key, SecretStr) else api_key
+        if not secret.strip():
+            raise ConfigurationError(f"Missing API key for LLM provider {provider.value!r}.")
+        self.provider = provider
+        self.endpoint = endpoint
+        self.model = model or default_model
+        self._api_key = secret.strip()
+        self._timeout = timeout
+        self._http_client = http_client
+
+    def generate_structured(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        response_model: type[T],
+        temperature: float = 0.0,
+    ) -> T:
+        """Send prompts and validate the JSON response against response_model."""
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+        }
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+
+        try:
+            if self._http_client is not None:
+                response = self._http_client.post(
+                    self.endpoint, json=payload, headers=headers, timeout=self._timeout
+                )
+            else:
+                with httpx.Client(timeout=self._timeout) as client:
+                    response = client.post(self.endpoint, json=payload, headers=headers)
+            response.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            raise SpecificationError(
+                f"LLM provider {self.provider.value!r} returned HTTP "
+                f"{exc.response.status_code}."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise SpecificationError(
+                f"LLM provider {self.provider.value!r} request failed: {exc}"
+            ) from exc
+
+        try:
+            body = response.json()
+            content = body["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise TypeError("Message content must be a string.")
+            parsed = json.loads(_strip_code_fences(content))
+            return response_model.model_validate(parsed)
+        except (ValueError, KeyError, IndexError, TypeError, ValidationError) as exc:
+            raise SpecificationError(
+                f"Invalid structured response from LLM provider {self.provider.value!r}: {exc}"
+            ) from exc
+
+
+def create_llm_client(
+    provider: LLMProvider | str,
+    settings: Settings | None = None,
+    *,
+    model: str | None = None,
+    timeout: float = 30.0,
+    http_client: httpx.Client | None = None,
+) -> LLMClient:
+    """Create an LLMClient for the configured Groq or NVIDIA provider."""
+    try:
+        resolved_provider = LLMProvider(provider)
+    except ValueError as exc:
+        raise ConfigurationError(f"Unsupported LLM provider: {provider!r}") from exc
+
+    active_settings = settings or get_settings()
+    api_key = (
+        active_settings.groq_api_key
+        if resolved_provider == LLMProvider.GROQ
+        else active_settings.nvidia_api_key
+    )
+    if api_key is None:
+        raise ConfigurationError(
+            f"Missing API key for LLM provider {resolved_provider.value!r}."
+        )
+    return LLMClient(
+        provider=resolved_provider,
+        api_key=api_key,
+        model=model,
+        timeout=timeout,
+        http_client=http_client,
+    )
