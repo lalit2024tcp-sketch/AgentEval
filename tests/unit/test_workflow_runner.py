@@ -211,23 +211,26 @@ def test_cancelled_queued_future_restores_capacity(monkeypatch: pytest.MonkeyPat
     from concurrent.futures import Future
     import agenteval.core.runner.workflow_runner as wr
 
-    class _CancelledExecutor:
+    class _PendingCancelExecutor:
         def __init__(self, max_workers: int = 1) -> None:
-            pass
+            self._futures: list[Future[Any]] = []
 
         def submit(self, fn: Any, *args: Any, **kwargs: Any) -> Future[Any]:
             fut: Future[Any] = Future()
-            fut.cancel()
+            self._futures.append(fut)
             return fut
 
         def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
-            pass
+            if cancel_futures:
+                for fut in self._futures:
+                    fut.cancel()
 
-    monkeypatch.setattr(wr, "ThreadPoolExecutor", _CancelledExecutor)
+    monkeypatch.setattr(wr, "ThreadPoolExecutor", _PendingCancelExecutor)
     cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
     for i in range(5):
         res = run_workflow(cfg, _scenario(), evaluation_id="eval_1", repetition_number=i + 1, timeout_seconds=0.01)
         assert res.status == ExecutionStatus.TIMED_OUT
+        assert wr._EXECUTION_SEMAPHORE._value == wr._MAX_CONCURRENT_EXECUTIONS
 
 
 def test_five_simultaneous_executions_without_timeout_not_rejected() -> None:
