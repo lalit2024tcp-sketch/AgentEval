@@ -55,9 +55,29 @@ def test_evaluation_config_and_context_validation() -> None:
     assert cfg.execution_scope == EvaluationScope.WORKFLOW
     assert cfg.isolation_enabled is True
     assert cfg.repetitions == 2
+    assert EvaluationConfig.model_validate_json(cfg.model_dump_json()) == cfg
+
+    ctx = _context()
+    assert ExecutionContext.model_validate_json(ctx.model_dump_json()) == ctx
 
     with pytest.raises(ValidationError):
         EvaluationConfig(evaluation_id="eval_1", workflow_id="wf_1", scenario_ids=[])
+
+    with pytest.raises(ValidationError):
+        EvaluationConfig(
+            evaluation_id="eval_1",
+            workflow_id="wf_1",
+            scenario_ids=["sc_1"],
+            timeout_seconds=-1.0,
+        )
+
+    with pytest.raises(ValidationError):
+        EvaluationConfig(
+            evaluation_id="eval_1",
+            workflow_id="wf_1",
+            scenario_ids=["sc_1"],
+            unknown_field="x",
+        )
 
     with pytest.raises(ValidationError):
         ExecutionContext(
@@ -67,6 +87,15 @@ def test_evaluation_config_and_context_validation() -> None:
             repetition_number=0,
             session_id="sess_1",
             started_at=NOW,
+        )
+
+    with pytest.raises(ValidationError):
+        ExecutionContext(
+            execution_id="exec_1",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            session_id="sess_1",
+            started_at=datetime(2026, 12, 29, 10, 0, 0),
         )
 
 
@@ -103,8 +132,28 @@ def test_execution_request_scope_and_roundtrip() -> None:
             context=ctx,
         )
 
+    with pytest.raises(ValidationError):
+        ExecutionRequest(
+            execution_id="exec_1",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            execution_scope=EvaluationScope.AGENT,
+            target_agent_id="   ",
+            context=ctx,
+        )
+
+    with pytest.raises(ValidationError):
+        ExecutionRequest(
+            execution_id="exec_other",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            execution_scope=EvaluationScope.WORKFLOW,
+            context=ctx,
+        )
+
 
 def test_execution_result_timestamps_and_roundtrip() -> None:
+    ist = timezone(timedelta(hours=5, minutes=30))
     res = ExecutionResult(
         execution_id="exec_1",
         evaluation_id="eval_1",
@@ -114,10 +163,40 @@ def test_execution_result_timestamps_and_roundtrip() -> None:
         input_ref="in_1",
         output_ref="out_1",
         output={"text": "ok"},
-        started_at=NOW,
-        completed_at=NOW + timedelta(seconds=5),
+        started_at=NOW.astimezone(ist),
+        completed_at=(NOW + timedelta(seconds=5)).astimezone(ist),
     )
+    assert res.started_at.tzinfo == timezone.utc
+    assert res.completed_at is not None and res.completed_at.tzinfo == timezone.utc
     assert ExecutionResult.model_validate_json(res.model_dump_json()) == res
+
+    running = ExecutionResult(
+        execution_id="exec_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        status=ExecutionStatus.RUNNING,
+        started_at=NOW,
+    )
+    assert running.completed_at is None
+
+    with pytest.raises(ValidationError):
+        ExecutionResult(
+            execution_id="exec_1",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            status=ExecutionStatus.RUNNING,
+            started_at=NOW,
+            completed_at=NOW,
+        )
+
+    with pytest.raises(ValidationError):
+        ExecutionResult(
+            execution_id="exec_1",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            status=ExecutionStatus.COMPLETED,
+            started_at=NOW,
+        )
 
     with pytest.raises(ValidationError):
         ExecutionResult(
@@ -125,6 +204,17 @@ def test_execution_result_timestamps_and_roundtrip() -> None:
             evaluation_id="eval_1",
             scenario_id="sc_1",
             status=ExecutionStatus.FAILED,
+            started_at=NOW,
+            completed_at=NOW + timedelta(seconds=1),
+        )
+
+    with pytest.raises(ValidationError):
+        ExecutionResult(
+            execution_id="exec_1",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            status=ExecutionStatus.FAILED,
+            error="boom",
             started_at=NOW,
             completed_at=NOW - timedelta(seconds=1),
         )
@@ -164,4 +254,13 @@ def test_execution_event_parent_child_and_roundtrip() -> None:
             timestamp=NOW,
             event_type=ExecutionEventType.ERROR,
             parent_event_id="evt_self",
+        )
+
+    with pytest.raises(ValidationError):
+        ExecutionEvent(
+            event_id="evt_naive",
+            execution_id="exec_1",
+            scenario_id="sc_1",
+            timestamp=datetime(2026, 12, 29, 10, 0, 0),
+            event_type=ExecutionEventType.ERROR,
         )
