@@ -1,7 +1,9 @@
+import time
 from typing import Any, TypedDict
 
 import pytest
 from langgraph.graph import END, START, StateGraph
+from langchain_core.runnables import RunnableConfig
 
 from agenteval.core.config.schemas import AgentConfig, WorkflowConfig
 from agenteval.core.runner.schemas import ExecutionStatus
@@ -109,3 +111,63 @@ def test_run_workflow_rejects_agent_scope() -> None:
     sc = _scenario(evaluation_scope=EvaluationScope.AGENT, target_agent_id="agent_1")
     with pytest.raises(ValueError, match="WORKFLOW"):
         run_workflow(cfg, sc, evaluation_id="eval_1")
+
+
+def test_run_workflow_rejects_workflow_id_mismatch() -> None:
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    sc = _scenario(target_workflow_id="other_wf")
+    with pytest.raises(ValueError, match="target_workflow_id"):
+        run_workflow(cfg, sc, evaluation_id="eval_1")
+
+
+def test_run_workflow_timeout() -> None:
+    class _SlowWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            time.sleep(0.2)
+            return {"answer": "late"}
+
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    result = run_workflow(
+        cfg,
+        _scenario(),
+        evaluation_id="eval_1",
+        timeout_seconds=0.02,
+        workflow=_SlowWorkflow(),  # type: ignore[arg-type]
+    )
+    assert result.status == ExecutionStatus.TIMED_OUT
+    assert result.error is not None and "timed out" in result.error
+    assert result.completed_at is not None and result.completed_at >= result.started_at
+    assert result.metadata["background_may_still_be_running"] is True
+
+
+def test_run_workflow_preserves_context_and_propagates_side_effects() -> None:
+    class _InspectWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> str:
+            configurable = (config or {}).get("configurable", {})
+            assert state["query"] == "from_context"
+            assert configurable["allow_side_effects"] is True
+            return "non_dict_output"
+
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    sc = _scenario(
+        input=ScenarioInput(query=None),
+        initial_context={"query": "from_context"},
+    )
+    result = run_workflow(
+        cfg,
+        sc,
+        evaluation_id="eval_1",
+        allow_side_effects=True,
+        workflow=_InspectWorkflow(),  # type: ignore[arg-type]
+    )
+    assert result.status == ExecutionStatus.COMPLETED
+    assert result.output == {"result": "non_dict_output"}
+    assert result.metadata["allow_side_effects"] is True
+
+
+def test_run_workflow_factory_failure() -> None:
+    cfg = _workflow_config("tests.unit.test_workflow_runner:missing_factory")
+    result = run_workflow(cfg, _scenario(), evaluation_id="eval_1")
+    assert result.status == ExecutionStatus.FAILED
+    assert result.error is not None and "IntegrationError" in result.error
+    assert result.completed_at is not None
