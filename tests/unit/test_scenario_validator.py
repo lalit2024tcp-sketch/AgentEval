@@ -334,6 +334,19 @@ def test_validate_scenario_coverage_summary_tracks_gaps_and_invalid_items() -> N
     assert partial.covered_rubric_ids == ["r_1"]
     assert partial.uncovered_rubric_ids == []
     assert partial.has_full_coverage is False
+    assert partial.results[0].uncovered_constraint_ids == partial.uncovered_constraint_ids
+    assert partial.results[1].uncovered_constraint_ids == partial.uncovered_constraint_ids
+    assert partial.results[0].uncovered_rubric_ids == partial.uncovered_rubric_ids
+    assert partial.results[1].uncovered_rubric_ids == partial.uncovered_rubric_ids
+
+    # Invalid agent scenario referencing c_1 and r_1 must not mark them covered
+    invalid_agent = _scenario(scenario_id="sc_agent_bad", input=ScenarioInput())
+    invalid_summary = validate_scenario_coverage([invalid_agent], spec, formalization)
+    assert invalid_summary.valid_scenarios == 0
+    assert invalid_summary.uncovered_constraint_ids == ["c_1", "c_wf"]
+    assert invalid_summary.uncovered_rubric_ids == ["r_1"]
+    assert invalid_summary.results[0].uncovered_constraint_ids == ["c_1", "c_wf"]
+    assert invalid_summary.results[0].uncovered_rubric_ids == ["r_1"]
 
     valid_wf = _scenario(
         scenario_id="sc_wf_ok",

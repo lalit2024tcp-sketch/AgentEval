@@ -392,8 +392,6 @@ def validate_scenarios(
 
     id_counts = Counter(sc.scenario_id for sc in scenarios)
     seen_keys: dict[tuple[object, ...], str] = {}
-    covered_constraints: set[str] = set()
-    covered_rubrics: set[str] = set()
 
     for sc, res in zip(scenarios, results, strict=True):
         if id_counts[sc.scenario_id] > 1:
@@ -401,8 +399,6 @@ def validate_scenarios(
             res.is_valid = False
             res.requires_user_review = True
 
-        covered_constraints.update(res.constraint_coverage)
-        covered_rubrics.update(res.rubric_coverage)
         key = _scenario_dedup_key(sc)
         first_id = seen_keys.get(key)
         if first_id is not None:
@@ -412,6 +408,12 @@ def validate_scenarios(
         else:
             seen_keys[key] = sc.scenario_id
 
+    covered_constraints = {
+        cid for res in results if res.is_valid for cid in res.constraint_coverage
+    }
+    covered_rubrics = {
+        rid for res in results if res.is_valid for rid in res.rubric_coverage
+    }
     uncovered_constraints = sorted(set(constraints) - covered_constraints)
     uncovered_rubrics = sorted(set(rubrics) - covered_rubrics)
     for res in results:
