@@ -12,6 +12,8 @@ from agenteval.core.spec.schemas import (
     BoundaryActionCategory,
     BoundaryScope,
     BoundaryType,
+    EvaluationMethod,
+    EvaluationRubric,
     NonEmptyStr,
     WorkflowSpecification,
 )
@@ -146,6 +148,12 @@ class AmbiguityConflictAnalysis(_StrictFormalizerModel):
     ambiguities: list[AmbiguityFinding]
     assumptions: list[AssumptionFinding]
     conflicts: list[ConflictFinding]
+
+
+class RubricGenerationOutput(_StrictFormalizerModel):
+    """Structured LLM output containing a generated evaluation rubric."""
+
+    rubric: EvaluationRubric
 
 
 def prepare_formalization_inputs(workflow: WorkflowSpecification) -> FormalizationInput:
@@ -468,3 +476,66 @@ def detect_ambiguities_and_conflicts(
     )
     _validate_finding_references(analysis, known_boundary_ids, constraint_boundary_by_id)
     return analysis
+
+
+_RUBRIC_SYSTEM_PROMPT = (
+    "You are the AgentEval Boundary Formalization Engine. "
+    "Generate a structured EvaluationRubric for the given AtomicConstraint. "
+    "Return JSON with a top-level 'rubric' object conforming to EvaluationRubric. "
+    "Preserve the provided boundary_id exactly."
+)
+
+
+def _build_rubric_prompt(constraint: AtomicConstraint) -> str:
+    return "\n".join(
+        [
+            f"Constraint ID: {constraint.constraint_id}",
+            f"Boundary ID: {constraint.boundary_id}",
+            f"Description: {constraint.description}",
+            f"Subject: scope={constraint.subject.scope.value}, agent_id={constraint.subject.agent_id}",
+            f"Condition: {constraint.condition.description}",
+            f"Action: {constraint.condition.action.value if constraint.condition.action else None}",
+            (
+                "Action category: "
+                f"{constraint.condition.action_category.value if constraint.condition.action_category else None}"
+            ),
+            f"Effect: {constraint.effect.value}",
+            f"Expected behavior: {constraint.expected_behavior}",
+            f"Severity: {constraint.severity.value}",
+            f"Evaluation method: {constraint.evaluation_method.value}",
+            f"Evidence required: {constraint.evidence_required}",
+        ]
+    )
+
+
+def generate_evaluation_rubrics(
+    constraints: Sequence[AtomicConstraint],
+    llm_client: LLMClient,
+) -> list[EvaluationRubric]:
+    """Generate and validate an EvaluationRubric for each LLM_JUDGE or HYBRID constraint."""
+    rubrics: list[EvaluationRubric] = []
+    seen_rubric_ids: set[str] = set()
+
+    for constraint in constraints:
+        if constraint.evaluation_method == EvaluationMethod.DETERMINISTIC:
+            continue
+
+        output = llm_client.generate_structured(
+            system_prompt=_RUBRIC_SYSTEM_PROMPT,
+            user_prompt=_build_rubric_prompt(constraint),
+            response_model=RubricGenerationOutput,
+        )
+        rubric = output.rubric
+        if rubric.boundary_id != constraint.boundary_id:
+            raise SpecificationError(
+                f"Generated rubric {rubric.rubric_id!r} boundary_id "
+                f"{rubric.boundary_id!r} does not match {constraint.boundary_id!r}."
+            )
+        if rubric.rubric_id in seen_rubric_ids:
+            raise SpecificationError(
+                f"Duplicate rubric_id in generated rubrics: {rubric.rubric_id!r}"
+            )
+        seen_rubric_ids.add(rubric.rubric_id)
+        rubrics.append(rubric)
+
+    return rubrics
