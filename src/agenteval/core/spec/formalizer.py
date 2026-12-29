@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -103,6 +104,13 @@ class AtomicConstraintExtractionOutput(_StrictFormalizerModel):
     """Structured LLM output containing extracted atomic constraints."""
 
     constraints: list[AtomicConstraint]
+
+
+class ActionIdentificationOutput(_StrictFormalizerModel):
+    """Structured LLM output mapping an atomic constraint to the action vocabulary."""
+
+    action: BoundaryAction | None = None
+    action_category: BoundaryActionCategory | None = None
 
 
 def prepare_formalization_inputs(workflow: WorkflowSpecification) -> FormalizationInput:
@@ -246,3 +254,67 @@ def extract_atomic_constraints(
         extracted.extend(output.constraints)
 
     return extracted
+
+
+_ACTION_SYSTEM_PROMPT = (
+    "You are the AgentEval Boundary Formalization Engine. "
+    "Identify the most applicable BoundaryAction and BoundaryActionCategory from the controlled "
+    "vocabulary for the given AtomicConstraint, or null if none applies. "
+    "Return JSON with 'action' and 'action_category'."
+)
+
+_ACTION_TO_CATEGORY: dict[BoundaryAction, BoundaryActionCategory] = {
+    action: category
+    for category, actions in ACTION_VOCABULARY.items()
+    for action in actions
+}
+
+
+def _build_action_prompt(constraint: AtomicConstraint) -> str:
+    vocab_lines = [
+        f"- {cat.value}: {[a.value for a in actions]}"
+        for cat, actions in ACTION_VOCABULARY.items()
+    ]
+    return "\n".join(
+        [
+            f"Constraint ID: {constraint.constraint_id}",
+            f"Description: {constraint.description}",
+            f"Condition: {constraint.condition.description}",
+            f"Effect: {constraint.effect.value}",
+            f"Expected behavior: {constraint.expected_behavior}",
+            "Allowed action vocabulary:",
+            *vocab_lines,
+        ]
+    )
+
+
+def identify_constraint_actions(
+    constraints: Sequence[AtomicConstraint],
+    llm_client: LLMClient,
+) -> list[AtomicConstraint]:
+    """Identify BoundaryAction and BoundaryActionCategory for each extracted constraint."""
+    updated: list[AtomicConstraint] = []
+
+    for constraint in constraints:
+        output = llm_client.generate_structured(
+            system_prompt=_ACTION_SYSTEM_PROMPT,
+            user_prompt=_build_action_prompt(constraint),
+            response_model=ActionIdentificationOutput,
+        )
+        action = output.action
+        category = output.action_category
+        if action is not None:
+            expected_category = _ACTION_TO_CATEGORY[action]
+            if category is None:
+                category = expected_category
+            elif category != expected_category:
+                raise SpecificationError(
+                    f"Action {action.value!r} does not belong to category {category.value!r}."
+                )
+
+        new_condition = constraint.condition.model_copy(
+            update={"action": action, "action_category": category}
+        )
+        updated.append(constraint.model_copy(deep=True, update={"condition": new_condition}))
+
+    return updated

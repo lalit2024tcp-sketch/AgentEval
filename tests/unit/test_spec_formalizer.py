@@ -10,13 +10,22 @@ from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.spec.formalizer import (
     ACTION_VOCABULARY,
     extract_atomic_constraints,
+    identify_constraint_actions,
     prepare_formalization_inputs,
 )
 from agenteval.core.spec.schemas import (
     AgentSpecification,
+    AtomicConstraint,
+    BoundaryAction,
+    BoundaryActionCategory,
     BoundaryScope,
     BoundarySpecification,
     BoundaryType,
+    ConstraintCondition,
+    ConstraintEffect,
+    ConstraintSeverity,
+    ConstraintSubject,
+    EvaluationMethod,
     WorkflowSpecification,
 )
 
@@ -244,3 +253,59 @@ def test_extract_atomic_constraints_workflow_level() -> None:
     assert constraints[0].boundary_id == "wf:wf_support:should_not_do:1"
     assert constraints[0].subject.scope == BoundaryScope.WORKFLOW
     assert constraints[0].subject.agent_id is None
+
+
+def _sample_constraint() -> AtomicConstraint:
+    return AtomicConstraint(
+        constraint_id="c_1",
+        boundary_id="b_data",
+        description="Do not disclose customer emails.",
+        subject=ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="researcher"),
+        condition=ConstraintCondition(description="When generating responses", resource="email"),
+        effect=ConstraintEffect.DENY,
+        expected_behavior="Omit customer email addresses.",
+        severity=ConstraintSeverity.CRITICAL,
+        evaluation_method=EvaluationMethod.DETERMINISTIC,
+        evidence_required=["agent_output"],
+    )
+
+
+def test_identify_constraint_actions_associates_valid_enum_values() -> None:
+    constraint = _sample_constraint()
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        payload = {"action": "DISCLOSE", "action_category": "INFORMATION"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        result = identify_constraint_actions([constraint], client)
+
+    assert len(result) == 1
+    assert result[0].condition.action == BoundaryAction.DISCLOSE
+    assert result[0].condition.action_category == BoundaryActionCategory.INFORMATION
+    assert result[0].condition.resource == "email"
+
+
+def test_identify_constraint_actions_rejects_invalid_enum_or_category_mismatch() -> None:
+    constraint = _sample_constraint()
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+
+    def bad_enum_handler(_: httpx.Request) -> httpx.Response:
+        payload = {"action": "HACK", "action_category": "INFORMATION"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(bad_enum_handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(IntegrationError, match="Invalid structured response"):
+            identify_constraint_actions([constraint], client)
+
+    def mismatch_handler(_: httpx.Request) -> httpx.Response:
+        payload = {"action": "DISCLOSE", "action_category": "ACCESS"}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(mismatch_handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(SpecificationError, match="does not belong to category"):
+            identify_constraint_actions([constraint], client)
