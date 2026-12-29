@@ -556,3 +556,48 @@ def review_and_approve_scenarios(
             continue
 
         typer.echo(f"Unknown action: {action!r}")
+
+
+def run_scenarios_workflow(
+    project_root: Path = Path("."),
+    *,
+    provider: LLMProvider | str = LLMProvider.GROQ,
+    llm_client: LLMClient | None = None,
+    reuse_from: str | None = None,
+) -> list["Scenario"]:
+    """Generate/reuse, review, approve, and persist scenarios for the active baseline."""
+    from agenteval.core.exceptions import StorageError
+    from agenteval.core.scenarios.generator import generate_scenarios, prepare_generation_inputs
+    from agenteval.storage.local_storage import (
+        save_approved_scenarios,
+        select_reusable_scenarios,
+    )
+
+    storage = LocalStorage(project_root)
+    baseline = storage.load_active_baseline()
+    target_path = storage.versions_dir / baseline.version_id / "scenarios.json"
+    if target_path.exists():
+        raise StorageError(f"Scenarios already exist for immutable version {baseline.version_id!r}.")
+
+    candidates: list[Scenario] = []
+    if reuse_from is not None:
+        reusable = select_reusable_scenarios(storage, reuse_from, baseline.version_id)
+        if reusable:
+            typer.echo(
+                f"Found {len(reusable)} reusable unapproved scenario candidate(s) "
+                f"from {reuse_from!r}."
+            )
+            if typer.confirm("Use these reusable candidates instead of regenerating?", default=False):
+                candidates = reusable
+
+    if not candidates:
+        prepared = prepare_generation_inputs(baseline.specification, baseline.formalization)
+        client = llm_client or create_llm_client(provider)
+        candidates = generate_scenarios(prepared, client)
+
+    approved = review_and_approve_scenarios(
+        candidates, baseline.specification, baseline.formalization
+    )
+    saved = save_approved_scenarios(storage, baseline.version_id, approved)
+    typer.echo(f"Saved {len(saved)} approved scenario(s) for version {baseline.version_id}.")
+    return saved

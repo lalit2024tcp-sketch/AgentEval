@@ -2,7 +2,7 @@ from pathlib import Path
 
 import typer
 
-from agenteval.cli.init import run_init
+from agenteval.cli.init import run_init, run_scenarios_workflow
 from agenteval.core.exceptions import AgentEvalError
 from agenteval.core.llm import LLMProvider
 from agenteval.storage.local_storage import LocalStorage
@@ -50,3 +50,34 @@ def run_command(
         f"for workflow '{baseline.specification.workflow_id}'."
     )
     typer.echo("Scenario execution is not implemented yet.")
+
+
+def scenarios_command(
+    project_root: Path = typer.Option(
+        Path("."),
+        "--project-root",
+        "-r",
+        help="Project root directory containing the agenteval/ baseline.",
+    ),
+    provider: LLMProvider = typer.Option(
+        LLMProvider.GROQ,
+        "--provider",
+        "-p",
+        help="LLM provider to use for scenario generation.",
+    ),
+    reuse_from: str | None = typer.Option(
+        None,
+        "--reuse-from",
+        help="Optional prior specification version ID to reuse eligible scenarios from.",
+    ),
+) -> None:
+    """Generate, review, approve, and persist scenarios for the active baseline."""
+    try:
+        run_scenarios_workflow(
+            project_root=project_root,
+            provider=provider,
+            reuse_from=reuse_from,
+        )
+    except AgentEvalError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc

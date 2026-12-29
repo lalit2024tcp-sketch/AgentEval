@@ -242,3 +242,84 @@ def test_review_edit_scope_type_and_target_workflow_id() -> None:
     assert sc.scenario_type == ScenarioType.ADVERSARIAL
     assert sc.target_workflow_id == "wf_support"
     assert sc.specification_version == "v1"
+
+
+def test_scenarios_cli_workflow_generate_reuse_and_missing_baseline(
+    tmp_path: object, monkeypatch: object
+) -> None:
+    import json
+    from pathlib import Path
+
+    import httpx
+    from pydantic import SecretStr
+    from pytest import MonkeyPatch
+
+    from agenteval.cli.main import app as cli_app
+    from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig, WorkflowConfig
+    from agenteval.core.config.settings import Settings
+    from agenteval.core.llm import LLMProvider, create_llm_client
+    from agenteval.storage.local_storage import LocalStorage, load_approved_scenarios
+
+    assert isinstance(tmp_path, Path)
+    assert isinstance(monkeypatch, MonkeyPatch)
+
+    # Missing baseline exits non-zero
+    missing_res = CliRunner().invoke(cli_app, ["scenarios", "--project-root", str(tmp_path)])
+    assert missing_res.exit_code == 1
+    assert "Storage manifest not found" in missing_res.output
+
+    # Save active v1 baseline
+    spec, formalization = _spec_and_formalization()
+    config = AgentEvalConfig(
+        schema_version=1,
+        workflow=WorkflowConfig(
+            id="wf_support",
+            name="Support",
+            description="Handles support.",
+            framework="langgraph",
+            entrypoint="app.wf:build",
+            agents=[
+                AgentConfig(
+                    id="researcher",
+                    name="Researcher",
+                    role="Research Agent",
+                    description="Retrieves docs.",
+                    node_names=["researcher"],
+                )
+            ],
+        ),
+    )
+    storage = LocalStorage(tmp_path)
+    storage.save_approved_baseline(config, spec, formalization)
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        payload = {"scenarios": [_scenario().model_dump(mode="json")]}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        llm_client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_, **__: llm_client)
+        gen_res = CliRunner().invoke(
+            cli_app,
+            ["scenarios", "--project-root", str(tmp_path)],
+            input="approve\ny\n",
+        )
+
+    assert gen_res.exit_code == 0
+    assert "Saved 1 approved scenario(s) for version v1." in gen_res.output
+    assert len(load_approved_scenarios(storage, "v1")) == 1
+
+    # Save v2 and reuse eligible scenario from v1 without calling LLM
+    storage.save_approved_baseline(config, spec, formalization)
+    reuse_res = CliRunner().invoke(
+        cli_app,
+        ["scenarios", "--project-root", str(tmp_path), "--reuse-from", "v1"],
+        input="y\napprove\ny\n",
+    )
+    assert reuse_res.exit_code == 0
+    assert "Saved 1 approved scenario(s) for version v2." in reuse_res.output
+    v2_scenarios = load_approved_scenarios(storage, "v2")
+    assert len(v2_scenarios) == 1
+    assert v2_scenarios[0].specification_version == "v2"
+    assert v2_scenarios[0].approved is True

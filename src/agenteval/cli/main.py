@@ -1,6 +1,6 @@
 import typer
 
-from agenteval.cli.commands import init_command, run_command
+from agenteval.cli.commands import init_command, run_command, scenarios_command
 from agenteval.core.logging import configure_logging
 
 app = typer.Typer(
@@ -10,6 +10,10 @@ app = typer.Typer(
 )
 
 app.command(name="init", help="Initialize or update project evaluation setup.")(init_command)
+app.command(
+    name="scenarios",
+    help="Generate, review, approve, and persist scenarios for the active baseline.",
+)(scenarios_command)
 app.command(name="run", help="Run an evaluation using the approved local setup.")(run_command)
 
 
