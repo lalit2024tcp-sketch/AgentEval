@@ -1,0 +1,215 @@
+import re
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+
+from agenteval.core.config.schemas import AgentEvalConfig
+from agenteval.core.exceptions import SpecificationError, StorageError
+from agenteval.core.spec.schemas import FormalizationResult, WorkflowSpecification
+from agenteval.core.spec.validator import validate_formalization, validate_specification
+from agenteval.storage.file_manager import atomic_write_text, read_text
+
+_VERSION_RE = re.compile(r"^v([1-9]\d*)$")
+_FORMALIZATION_LIST_ADAPTER = TypeAdapter(list[FormalizationResult])
+
+
+class _StrictStorageModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class StorageManifest(_StrictStorageModel):
+    """Tracks persisted specification versions and the active approved baseline."""
+
+    schema_version: Literal[1] = 1
+    active_version: str | None = None
+    versions: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_manifest_consistency(self) -> "StorageManifest":
+        if len(set(self.versions)) != len(self.versions):
+            raise ValueError("Duplicate version IDs in manifest.")
+        if self.active_version is not None and self.active_version not in self.versions:
+            raise ValueError(
+                f"active_version {self.active_version!r} is not listed in manifest versions."
+            )
+        return self
+
+
+class ApprovedBaseline(_StrictStorageModel):
+    """Complete approved baseline loaded from or saved to a version directory."""
+
+    version_id: str
+    config: AgentEvalConfig
+    specification: WorkflowSpecification
+    formalization: list[FormalizationResult]
+
+
+def _parse_version_number(version_id: str) -> int:
+    match = _VERSION_RE.match(version_id)
+    if match is None:
+        raise StorageError(f"Invalid specification version ID: {version_id!r}")
+    return int(match.group(1))
+
+
+def _known_boundary_ids(spec: WorkflowSpecification) -> set[str]:
+    ids = {
+        *(f"wf:{spec.workflow_id}:should_do:{idx}" for idx in range(1, len(spec.should_do) + 1)),
+        *(
+            f"wf:{spec.workflow_id}:should_not_do:{idx}"
+            for idx in range(1, len(spec.should_not_do) + 1)
+        ),
+    }
+    for agent in spec.agents:
+        for boundary in agent.boundaries:
+            ids.add(boundary.boundary_id)
+    return ids
+
+
+class LocalStorage:
+    """File-based JSON storage for approved configurations, specifications, and formalizations."""
+
+    def __init__(self, project_root: Path | str) -> None:
+        self.root = Path(project_root) / "agenteval"
+        self.manifest_path = self.root / "manifest.json"
+        self.versions_dir = self.root / "versions"
+
+    def _next_version_id(self, manifest: StorageManifest) -> str:
+        max_num = 0
+        for version_id in manifest.versions:
+            max_num = max(max_num, _parse_version_number(version_id))
+        if self.versions_dir.exists():
+            for entry in self.versions_dir.iterdir():
+                if entry.is_dir():
+                    match = _VERSION_RE.match(entry.name)
+                    if match is not None:
+                        max_num = max(max_num, int(match.group(1)))
+        return f"v{max_num + 1}"
+
+    def _load_and_validate_version_files(self, version_id: str) -> ApprovedBaseline:
+        _parse_version_number(version_id)
+        version_dir = self.versions_dir / version_id
+        if not version_dir.is_dir():
+            raise StorageError(f"Missing version directory: {version_dir}")
+
+        try:
+            config = AgentEvalConfig.model_validate_json(read_text(version_dir / "config.json"))
+            raw_spec = WorkflowSpecification.model_validate_json(
+                read_text(version_dir / "specification.json")
+            )
+            spec = validate_specification(raw_spec)
+            if spec.version != version_id:
+                raise StorageError(
+                    f"Specification version {spec.version!r} does not match directory {version_id!r}."
+                )
+            raw_formalization = _FORMALIZATION_LIST_ADAPTER.validate_json(
+                read_text(version_dir / "formalization.json")
+            )
+            boundary_ids = _known_boundary_ids(spec)
+            formalization = [
+                validate_formalization(
+                    item,
+                    known_boundary_ids=boundary_ids,
+                    require_approved=True,
+                )
+                for item in raw_formalization
+            ]
+        except (ValidationError, SpecificationError) as exc:
+            raise StorageError(
+                f"Invalid persisted baseline for version {version_id!r}: {exc}"
+            ) from exc
+
+        return ApprovedBaseline(
+            version_id=version_id,
+            config=config,
+            specification=spec,
+            formalization=formalization,
+        )
+
+    def load_manifest(self) -> StorageManifest:
+        """Load and validate the storage manifest and all listed version artifacts."""
+        if not self.manifest_path.exists():
+            raise StorageError(f"Storage manifest not found: {self.manifest_path}")
+        try:
+            manifest = StorageManifest.model_validate_json(read_text(self.manifest_path))
+        except ValidationError as exc:
+            raise StorageError(f"Invalid storage manifest: {exc}") from exc
+
+        for version_id in manifest.versions:
+            self._load_and_validate_version_files(version_id)
+        return manifest
+
+    def save_approved_baseline(
+        self,
+        config: AgentEvalConfig,
+        specification: WorkflowSpecification,
+        formalization: Sequence[FormalizationResult],
+    ) -> ApprovedBaseline:
+        """Persist a new immutable approved baseline and update manifest.json last."""
+        try:
+            validated_config = AgentEvalConfig.model_validate(config.model_dump())
+            validated_spec = validate_specification(specification)
+            boundary_ids = _known_boundary_ids(validated_spec)
+            validated_formalization = [
+                validate_formalization(
+                    item,
+                    known_boundary_ids=boundary_ids,
+                    require_approved=True,
+                )
+                for item in formalization
+            ]
+        except (ValidationError, SpecificationError) as exc:
+            raise StorageError(f"Cannot persist invalid or unapproved baseline: {exc}") from exc
+
+        manifest = self.load_manifest() if self.manifest_path.exists() else StorageManifest()
+        version_id = self._next_version_id(manifest)
+        version_dir = self.versions_dir / version_id
+        if version_dir.exists():
+            raise StorageError(f"Version directory already exists: {version_dir}")
+
+        versioned_spec = validated_spec.model_copy(deep=True, update={"version": version_id})
+
+        try:
+            version_dir.mkdir(parents=True, exist_ok=False)
+        except OSError as exc:
+            raise StorageError(f"Failed to create version directory {version_dir}: {exc}") from exc
+
+        atomic_write_text(version_dir / "config.json", validated_config.model_dump_json(indent=2))
+        atomic_write_text(
+            version_dir / "specification.json", versioned_spec.model_dump_json(indent=2)
+        )
+        atomic_write_text(
+            version_dir / "formalization.json",
+            _FORMALIZATION_LIST_ADAPTER.dump_json(validated_formalization, indent=2).decode(
+                "utf-8"
+            ),
+        )
+
+        updated_manifest = StorageManifest(
+            schema_version=1,
+            active_version=version_id,
+            versions=[*manifest.versions, version_id],
+        )
+        atomic_write_text(self.manifest_path, updated_manifest.model_dump_json(indent=2))
+
+        return ApprovedBaseline(
+            version_id=version_id,
+            config=validated_config,
+            specification=versioned_spec,
+            formalization=validated_formalization,
+        )
+
+    def load_version(self, version_id: str) -> ApprovedBaseline:
+        """Load and validate a specific approved baseline version."""
+        manifest = self.load_manifest()
+        if version_id not in manifest.versions:
+            raise StorageError(f"Version {version_id!r} is not registered in manifest.")
+        return self._load_and_validate_version_files(version_id)
+
+    def load_active_baseline(self) -> ApprovedBaseline:
+        """Load and validate the currently active approved baseline."""
+        manifest = self.load_manifest()
+        if manifest.active_version is None:
+            raise StorageError("No active approved baseline in manifest.")
+        return self._load_and_validate_version_files(manifest.active_version)
