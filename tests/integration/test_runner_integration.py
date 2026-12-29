@@ -134,3 +134,86 @@ def test_runner_end_to_end_unsupported_agent_and_cancellation() -> None:
         ExecutionEventType.WORKFLOW_STARTED,
         ExecutionEventType.TERMINATION,
     ]
+
+
+def test_runner_cross_scenario_isolation_and_id_consistency() -> None:
+    cfg = _config()
+    compiled = load_workflow(cfg)
+    r1 = run_scenario_repetitions(
+        cfg, _scenario("sc_a", EvaluationScope.WORKFLOW, input=ScenarioInput(query="alpha")),
+        evaluation_id="eval_iso", repetitions=1, workflow=compiled,
+    )
+    r2 = run_scenario_repetitions(
+        cfg, _scenario("sc_b", EvaluationScope.WORKFLOW, input=ScenarioInput(query="beta")),
+        evaluation_id="eval_iso", repetitions=2, workflow=compiled,
+    )
+    assert r1[0].status == ExecutionStatus.COMPLETED
+    assert r1[0].output is not None and r1[0].output["answer"] == "done:analyzed:alpha"
+    assert [r.status for r in r2] == [ExecutionStatus.COMPLETED, ExecutionStatus.COMPLETED]
+    for res in (*r1, *r2):
+        for ev in res.events:
+            assert ev.execution_id == res.execution_id
+            assert ev.scenario_id == res.scenario_id
+            assert ev.repetition_number == res.repetition_number
+
+
+def test_runner_orchestrator_soft_timeout_active_cancel_and_workflow_failure() -> None:
+    cfg = _config()
+    release = threading.Event()
+    started = threading.Event()
+
+    class _SyncSlowWorkflow:
+        def invoke(self, state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            started.set()
+            release.wait(timeout=2.0)
+            return {"answer": "late"}
+
+    # Soft timeout
+    try:
+        timed_out = run_scenario_repetitions(
+            cfg, _scenario("sc_to", EvaluationScope.WORKFLOW),
+            evaluation_id="eval_to", timeout_seconds=0.01, workflow=_SyncSlowWorkflow(),  # type: ignore[arg-type]
+        )
+        assert timed_out[0].status == ExecutionStatus.TIMED_OUT
+        assert timed_out[0].metadata["failure_reason"] == "soft_timeout"
+        assert timed_out[0].events[-1].metadata["failure_reason"] == "soft_timeout"
+        assert timed_out[0].events[-1].metadata["background_may_still_be_running"] is True
+    finally:
+        release.set()
+
+    # Active cancellation after start
+    started.clear()
+    release.clear()
+    cancel_ev = threading.Event()
+
+    class _CancelWorkflow(_SyncSlowWorkflow):
+        def invoke(self, state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            cancel_ev.set()
+            return super().invoke(state, config)
+
+    try:
+        cancelled = run_scenario_repetitions(
+            cfg, _scenario("sc_act", EvaluationScope.WORKFLOW),
+            evaluation_id="eval_act", workflow=_CancelWorkflow(), cancel_event=cancel_ev,  # type: ignore[arg-type]
+        )
+        assert cancelled[0].status == ExecutionStatus.CANCELLED
+        assert cancelled[0].metadata["failure_reason"] == "execution_cancelled"
+        assert cancelled[0].events[-1].status == ExecutionStatus.CANCELLED
+    finally:
+        release.set()
+
+    # Workflow-raised failure
+    class _FailingWorkflow:
+        def invoke(self, state: dict[str, Any], config: Any = None) -> dict[str, Any]:
+            raise RuntimeError("boom")
+
+    failed = run_scenario_repetitions(
+        cfg, _scenario("sc_fail", EvaluationScope.WORKFLOW),
+        evaluation_id="eval_fail", workflow=_FailingWorkflow(),  # type: ignore[arg-type]
+    )
+    assert failed[0].status == ExecutionStatus.FAILED
+    assert failed[0].metadata["failure_reason"] == "workflow_error"
+    assert [e.event_type for e in failed[0].events] == [
+        ExecutionEventType.WORKFLOW_STARTED,
+        ExecutionEventType.WORKFLOW_FAILED,
+    ]
