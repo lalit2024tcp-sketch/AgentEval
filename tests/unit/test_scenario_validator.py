@@ -225,18 +225,35 @@ def test_validate_scenario_unverifiable_expected_behavior_and_duplicates() -> No
 
     dup_a = _scenario(scenario_id="sc_a", name="Block PII disclosure")
     dup_b = _scenario(scenario_id="sc_b", name="  block   pii disclosure ", approved=False)
-    same_id_diff_content = _scenario(
-        scenario_id="sc_a",
-        name="Different scenario",
-        input=ScenarioInput(query="Different input"),
-    )
-    dup_results = validate_scenarios([dup_a, dup_b, same_id_diff_content], spec, formalization)
+    dup_results = validate_scenarios([dup_a, dup_b], spec, formalization)
     assert dup_results[0].is_valid is True
     assert dup_results[1].is_valid is False
     assert any("Duplicate scenario detected" in e for e in dup_results[1].errors)
-    assert dup_results[2].is_valid is False
-    assert any("Duplicate scenario_id detected" in e for e in dup_results[2].errors)
     assert dup_results[0].uncovered_constraint_ids == ["c_wf"]
+
+    # Same ID with different content -> both scenarios invalid
+    same_id_diff_a = _scenario(scenario_id="sc_x", name="Scenario A")
+    same_id_diff_b = _scenario(
+        scenario_id="sc_x",
+        name="Scenario B",
+        input=ScenarioInput(query="Different input"),
+    )
+    diff_id_results = validate_scenarios([same_id_diff_a, same_id_diff_b], spec, formalization)
+    assert all(not r.is_valid and r.requires_user_review for r in diff_id_results)
+    assert all(
+        any("Duplicate scenario_id detected" in e for e in r.errors) for r in diff_id_results
+    )
+
+    # Same ID with identical content -> both scenarios invalid
+    same_id_same = validate_scenarios(
+        [_scenario(scenario_id="sc_y"), _scenario(scenario_id="sc_y")],
+        spec,
+        formalization,
+    )
+    assert all(not r.is_valid and r.requires_user_review for r in same_id_same)
+    assert all(
+        any("Duplicate scenario_id detected" in e for e in r.errors) for r in same_id_same
+    )
 
 
 def test_validate_scenario_conflicting_formalization_id() -> None:

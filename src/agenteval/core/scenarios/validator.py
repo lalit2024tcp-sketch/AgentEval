@@ -6,6 +6,7 @@ duplicate detection over meaningful scenario fields is performed in
 """
 
 import json
+from collections import Counter
 from collections.abc import Sequence
 
 from agenteval.core.exceptions import SpecificationError
@@ -387,18 +388,16 @@ def validate_scenarios(
     _, _, constraints, rubrics = _collect_spec_references(specification, formalization)
     results = [validate_scenario(sc, specification, formalization) for sc in scenarios]
 
-    seen_ids: set[str] = set()
+    id_counts = Counter(sc.scenario_id for sc in scenarios)
     seen_keys: dict[tuple[object, ...], str] = {}
     covered_constraints: set[str] = set()
     covered_rubrics: set[str] = set()
 
     for sc, res in zip(scenarios, results, strict=True):
-        if sc.scenario_id in seen_ids:
+        if id_counts[sc.scenario_id] > 1:
             res.errors.append(f"Duplicate scenario_id detected: {sc.scenario_id!r}.")
             res.is_valid = False
             res.requires_user_review = True
-        else:
-            seen_ids.add(sc.scenario_id)
 
         covered_constraints.update(res.constraint_coverage)
         covered_rubrics.update(res.rubric_coverage)
