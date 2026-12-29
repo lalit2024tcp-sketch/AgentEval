@@ -3,7 +3,6 @@ import pytest
 from agenteval.core.exceptions import SpecificationError
 from agenteval.core.spec.formalizer import (
     ACTION_VOCABULARY,
-    AgentBoundaryInput,
     prepare_formalization_inputs,
 )
 from agenteval.core.spec.schemas import (
@@ -69,40 +68,23 @@ def test_prepare_formalization_inputs_workflow_and_all_five_agent_categories() -
     assert all(u.owner_agent_id == "researcher" for u in agent_units)
 
 
-def test_prepare_formalization_inputs_with_explicit_agent_boundary_inputs() -> None:
-    spec = _workflow_spec(should_do=[], should_not_do=[])
-    inputs = [
-        AgentBoundaryInput(
-            agent_id="researcher",
-            boundary_type=BoundaryType.TOOL,
-            description="Only call read-only search tools.",
-        )
-    ]
-
-    prepared = prepare_formalization_inputs(spec, agent_boundaries=inputs)
-
-    assert len(prepared.units) == 1
-    unit = prepared.units[0]
-    assert unit.scope == BoundaryScope.AGENT
-    assert unit.owner_agent_id == "researcher"
-    assert unit.boundary_type == BoundaryType.TOOL
-    assert unit.statement == "Only call read-only search tools."
-
-
-def test_prepare_formalization_inputs_rejects_unknown_agent_and_empty_inputs() -> None:
-    spec = _workflow_spec(should_do=[], should_not_do=[])
-
+def test_prepare_formalization_inputs_rejects_empty_and_duplicate_boundary_ids() -> None:
+    empty_spec = _workflow_spec(should_do=[], should_not_do=[])
     with pytest.raises(SpecificationError, match="without workflow statements"):
-        prepare_formalization_inputs(spec)
+        prepare_formalization_inputs(empty_spec)
 
-    with pytest.raises(SpecificationError, match="unknown agent_id"):
-        prepare_formalization_inputs(
-            spec,
-            agent_boundaries=[
-                AgentBoundaryInput(
-                    agent_id="missing_agent",
-                    boundary_type=BoundaryType.SYSTEM,
-                    description="Stay in role.",
-                )
-            ],
-        )
+    dup_spec = _workflow_spec(
+        should_do=["Answer accurately"],
+        should_not_do=[],
+        boundaries=[
+            BoundarySpecification(
+                boundary_id="wf:wf_support:should_do:1",
+                boundary_type=BoundaryType.SYSTEM,
+                description="Stay in role.",
+                scope=BoundaryScope.AGENT,
+                owner_agent_id="researcher",
+            )
+        ],
+    )
+    with pytest.raises(SpecificationError, match="Duplicate boundary_id"):
+        prepare_formalization_inputs(dup_spec)

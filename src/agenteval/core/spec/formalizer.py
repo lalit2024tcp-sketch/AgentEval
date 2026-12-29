@@ -1,4 +1,3 @@
-from collections.abc import Sequence
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -58,15 +57,6 @@ class _StrictFormalizerModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class AgentBoundaryInput(_StrictFormalizerModel):
-    """User-defined agent boundary statement assigned to one of the five categories."""
-
-    agent_id: NonEmptyStr
-    boundary_type: BoundaryType
-    description: NonEmptyStr
-    boundary_id: NonEmptyStr | None = None
-
-
 class FormalizationUnit(_StrictFormalizerModel):
     """Single workflow or agent boundary item prepared for formalization stages."""
 
@@ -106,13 +96,9 @@ class FormalizationInput(_StrictFormalizerModel):
     )
 
 
-def prepare_formalization_inputs(
-    workflow: WorkflowSpecification,
-    agent_boundaries: Sequence[AgentBoundaryInput] | None = None,
-) -> FormalizationInput:
+def prepare_formalization_inputs(workflow: WorkflowSpecification) -> FormalizationInput:
     """Prepare structured formalization inputs from a confirmed workflow specification."""
     validated_workflow = validate_specification(workflow)
-    agent_ids = {agent.agent_id for agent in validated_workflow.agents}
 
     units: list[FormalizationUnit] = []
     seen_boundary_ids: set[str] = set()
@@ -154,26 +140,6 @@ def prepare_formalization_inputs(
                     statement=boundary.description,
                     owner_agent_id=agent.agent_id,
                     boundary_type=boundary.boundary_type,
-                )
-            )
-
-    if agent_boundaries:
-        for idx, item in enumerate(agent_boundaries, start=1):
-            if item.agent_id not in agent_ids:
-                raise SpecificationError(
-                    f"Agent boundary references unknown agent_id: {item.agent_id!r}"
-                )
-            boundary_id = (
-                item.boundary_id
-                or f"agent:{item.agent_id}:{item.boundary_type.value.lower()}:{idx}"
-            )
-            _add_unit(
-                FormalizationUnit(
-                    boundary_id=boundary_id,
-                    scope=BoundaryScope.AGENT,
-                    statement=item.description,
-                    owner_agent_id=item.agent_id,
-                    boundary_type=item.boundary_type,
                 )
             )
 
