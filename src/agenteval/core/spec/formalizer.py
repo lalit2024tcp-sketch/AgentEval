@@ -570,8 +570,7 @@ def formalize_workflow_boundaries(
         unit_assumptions = [a for a in analysis.assumptions if bid in a.boundary_ids]
         unit_conflicts = [c for c in analysis.conflicts if bid in c.boundary_ids]
 
-        has_critical_ambiguity = any(a.is_critical for a in unit_ambiguities)
-        if has_critical_ambiguity or unit_conflicts:
+        if unit_ambiguities or unit_conflicts:
             status = FormalizationStatus.NEEDS_CLARIFICATION
         elif not unit_constraints and not unit_rubrics:
             status = FormalizationStatus.NOT_FORMALIZABLE

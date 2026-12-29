@@ -634,3 +634,55 @@ def test_formalize_workflow_boundaries_failure_on_provider_error() -> None:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
         with pytest.raises(IntegrationError, match="HTTP 500"):
             formalize_workflow_boundaries(spec, client)
+
+
+def test_formalize_workflow_boundaries_propagates_conflict_to_both_boundaries() -> None:
+    spec = _workflow_spec(
+        should_do=[],
+        should_not_do=["Never share customer emails"],
+        boundaries=[
+            BoundarySpecification(
+                boundary_id="b_data",
+                boundary_type=BoundaryType.DATA,
+                description="Share contact details when helpful.",
+                scope=BoundaryScope.AGENT,
+                owner_agent_id="researcher",
+            )
+        ],
+    )
+    conflict_desc = "Agent rule conflicts with workflow email prohibition."
+    responses = [
+        {"constraints": []},
+        {"constraints": []},
+        {
+            "ambiguities": [],
+            "assumptions": [],
+            "conflicts": [
+                {
+                    "description": conflict_desc,
+                    "resolution_proposal": "Disallow email sharing in agent rule.",
+                    "boundary_ids": ["wf:wf_support:should_not_do:1", "b_data"],
+                    "constraint_ids": [],
+                }
+            ],
+        },
+    ]
+    call_idx = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        payload = responses[call_idx]
+        call_idx += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        results = formalize_workflow_boundaries(spec, client)
+
+    assert len(results) == 2
+    for res in results:
+        assert res.conflicts == [conflict_desc]
+        assert res.status == FormalizationStatus.NEEDS_CLARIFICATION
+        assert res.requires_user_review is True
+        assert res.approved is False
