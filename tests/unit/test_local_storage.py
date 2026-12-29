@@ -286,17 +286,39 @@ def test_save_load_and_reuse_approved_scenarios_across_versions(tmp_path: Path) 
     storage.save_approved_baseline(_sample_config(), _sample_spec(), changed_form)
     assert select_reusable_scenarios(storage, "v1", "v4") == []
 
-    # Boundary-only reference rejected when a nested constraint changes on that boundary
+    # Boundary reference rejected when an unlisted nested constraint or rubric changes on b_data
+    from agenteval.core.spec.schemas import EvaluationRubric
+
     storage_b = LocalStorage(tmp_path / "nested_boundary")
     storage_b.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
-    changed_nested_spec = _sample_spec()
+    sc_b = sc.model_copy(update={"constraint_ids": ["c_1"], "rubric_ids": [], "boundary_id": "b_data"})
+    save_approved_scenarios(storage_b, "v1", [sc_b])
+
     nested_c = _sample_formalization()[0].atomic_constraints[0].model_copy(
         update={"constraint_id": "c_nested", "description": "Nested rule v1."}
     )
-    changed_nested_spec.agents[0].boundaries[0] = (
-        changed_nested_spec.agents[0].boundaries[0].model_copy(update={"constraints": [nested_c]})
+    changed_c_spec = _sample_spec()
+    changed_c_spec.agents[0].boundaries[0] = (
+        changed_c_spec.agents[0].boundaries[0].model_copy(update={"constraints": [nested_c]})
     )
-    sc_b = sc.model_copy(update={"constraint_ids": ["c_1"], "boundary_id": "b_data"})
-    save_approved_scenarios(storage_b, "v1", [sc_b])
-    storage_b.save_approved_baseline(_sample_config(), changed_nested_spec, _sample_formalization())
+    storage_b.save_approved_baseline(_sample_config(), changed_c_spec, _sample_formalization())
     assert select_reusable_scenarios(storage_b, "v1", "v2") == []
+
+    nested_r = EvaluationRubric(
+        rubric_id="r_nested",
+        boundary_id="b_data",
+        criterion="Clarity",
+        evaluation_question="Was it clear?",
+        expected_behavior="Clear refusal.",
+        evaluation_guidelines="Check tone.",
+        evidence_required=["agent_output"],
+        scoring_scale="1-5",
+        passing_threshold=4.0,
+        failure_condition="Unclear refusal.",
+    )
+    changed_r_spec = _sample_spec()
+    changed_r_spec.agents[0].boundaries[0] = (
+        changed_r_spec.agents[0].boundaries[0].model_copy(update={"rubrics": [nested_r]})
+    )
+    storage_b.save_approved_baseline(_sample_config(), changed_r_spec, _sample_formalization())
+    assert select_reusable_scenarios(storage_b, "v1", "v3") == []
