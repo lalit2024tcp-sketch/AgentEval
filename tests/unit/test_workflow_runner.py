@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import threading
 import time
 from typing import Any, TypedDict
 
@@ -158,11 +160,13 @@ def test_run_workflow_timeout_error_from_workflow_is_failed() -> None:
     assert result.error == "TimeoutError: downstream API timed out"
 
 
-def test_run_workflow_capacity_exhaustion_on_repeated_timeouts() -> None:
-    class _SlowWorkflow:
+def test_run_workflow_capacity_exhaustion_and_release_on_completion() -> None:
+    release_event = threading.Event()
+
+    class _BlockedWorkflow:
         def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
-            time.sleep(0.15)
-            return {"answer": "late"}
+            release_event.wait(timeout=2.0)
+            return {"answer": "done"}
 
     cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
     results = [
@@ -172,14 +176,62 @@ def test_run_workflow_capacity_exhaustion_on_repeated_timeouts() -> None:
             evaluation_id="eval_1",
             repetition_number=i + 1,
             timeout_seconds=0.01,
-            workflow=_SlowWorkflow(),  # type: ignore[arg-type]
+            workflow=_BlockedWorkflow(),  # type: ignore[arg-type]
         )
         for i in range(5)
     ]
     assert all(r.status == ExecutionStatus.TIMED_OUT for r in results[:4])
     assert results[4].status == ExecutionStatus.FAILED
-    assert results[4].error is not None and "capacity exhausted" in results[4].error.lower()
-    time.sleep(0.2)
+    assert results[4].metadata["failure_reason"] == "execution_capacity_exhausted"
+    assert results[4].metadata["background_execution_limit"] == 4
+
+    release_event.set()
+    # Wait briefly for background threads to release permits, then verify capacity is restored.
+    for _ in range(20):
+        probe = run_workflow(
+            cfg,
+            _scenario(),
+            evaluation_id="eval_1",
+            timeout_seconds=1.0,
+            workflow=_build_ok_workflow(),
+        )
+        if probe.status == ExecutionStatus.COMPLETED:
+            break
+        time.sleep(0.01)
+    assert probe.status == ExecutionStatus.COMPLETED
+
+
+def test_five_simultaneous_executions_without_timeout_not_rejected() -> None:
+    barrier = threading.Barrier(5)
+
+    class _BarrierWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            barrier.wait(timeout=2.0)
+            return {"answer": "ok"}
+
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        futures = [
+            pool.submit(
+                run_workflow,
+                cfg,
+                _scenario(),
+                "eval_1",
+                i + 1,
+                workflow=_BarrierWorkflow(),
+            )
+            for i in range(5)
+        ]
+        results = [f.result(timeout=3.0) for f in futures]
+    assert all(r.status == ExecutionStatus.COMPLETED for r in results)
+
+
+def test_factory_failure_with_timeout_does_not_leak_capacity() -> None:
+    cfg = _workflow_config("tests.unit.test_workflow_runner:missing_factory")
+    for i in range(5):
+        res = run_workflow(cfg, _scenario(), evaluation_id="eval_1", repetition_number=i + 1, timeout_seconds=1.0)
+        assert res.status == ExecutionStatus.FAILED
+        assert "failure_reason" not in res.metadata
 
 
 def test_run_workflow_preserves_context_and_propagates_side_effects() -> None:

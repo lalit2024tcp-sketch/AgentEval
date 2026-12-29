@@ -52,18 +52,25 @@ def run_workflow(
         )
 
     started_at = request.context.started_at
-    if not _EXECUTION_SEMAPHORE.acquire(blocking=False):
-        return ExecutionResult(
-            execution_id=request.execution_id,
-            evaluation_id=request.evaluation_id,
-            scenario_id=request.scenario_id,
-            repetition_number=request.repetition_number,
-            status=ExecutionStatus.FAILED,
-            error="Execution capacity exhausted due to active or timed-out background workflows.",
-            started_at=started_at,
-            completed_at=datetime.now(timezone.utc),
-            metadata={"allow_side_effects": allow_side_effects},
-        )
+    acquired_bg_permit = False
+    if timeout_seconds is not None:
+        acquired_bg_permit = _EXECUTION_SEMAPHORE.acquire(blocking=False)
+        if not acquired_bg_permit:
+            return ExecutionResult(
+                execution_id=request.execution_id,
+                evaluation_id=request.evaluation_id,
+                scenario_id=request.scenario_id,
+                repetition_number=request.repetition_number,
+                status=ExecutionStatus.FAILED,
+                error="Execution capacity exhausted due to active or timed-out background workflows.",
+                started_at=started_at,
+                completed_at=datetime.now(timezone.utc),
+                metadata={
+                    "allow_side_effects": allow_side_effects,
+                    "failure_reason": "execution_capacity_exhausted",
+                    "background_execution_limit": _MAX_CONCURRENT_EXECUTIONS,
+                },
+            )
 
     released_by_worker = False
     try:
@@ -140,5 +147,5 @@ def run_workflow(
             metadata={"allow_side_effects": allow_side_effects},
         )
     finally:
-        if not released_by_worker:
+        if acquired_bg_permit and not released_by_worker:
             _EXECUTION_SEMAPHORE.release()
