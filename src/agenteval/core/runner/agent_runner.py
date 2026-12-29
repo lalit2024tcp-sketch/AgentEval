@@ -1,5 +1,6 @@
 from copy import deepcopy
 from datetime import datetime, timezone
+import threading
 from typing import Any
 
 from langgraph.pregel import Pregel
@@ -27,6 +28,7 @@ def run_agent(
     timeout_seconds: float | None = None,
     allow_side_effects: bool = False,
     workflow: Pregel[Any, Any, Any, Any] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ExecutionResult:
     """Execute a single targeted logical agent in isolation via the LangGraph adapter.
 
@@ -95,6 +97,7 @@ def run_agent(
         started_at=started_at,
         agent_id=target_agent_id,
         timeout_label="Agent",
+        cancel_event=cancel_event,
     )
     if (
         result.status == ExecutionStatus.FAILED

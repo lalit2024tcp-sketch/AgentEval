@@ -112,6 +112,7 @@ def test_run_workflow_records_structured_failure() -> None:
     assert result.status == ExecutionStatus.FAILED
     assert result.error is not None
     assert "RuntimeError: tool backend unavailable" in result.error
+    assert result.metadata["failure_reason"] == "workflow_error"
     assert result.completed_at is not None
     assert [e.event_type for e in result.events] == [
         ExecutionEventType.WORKFLOW_STARTED,
@@ -274,7 +275,7 @@ def test_factory_failure_with_timeout_does_not_leak_capacity() -> None:
     for i in range(5):
         res = run_workflow(cfg, _scenario(), evaluation_id="eval_1", repetition_number=i + 1, timeout_seconds=1.0)
         assert res.status == ExecutionStatus.FAILED
-        assert "failure_reason" not in res.metadata
+        assert res.metadata["failure_reason"] == "runner_error"
 
 
 def test_run_workflow_preserves_context_and_propagates_side_effects() -> None:
@@ -307,4 +308,19 @@ def test_run_workflow_factory_failure() -> None:
     result = run_workflow(cfg, _scenario(), evaluation_id="eval_1")
     assert result.status == ExecutionStatus.FAILED
     assert result.error is not None and "IntegrationError" in result.error
+    assert result.metadata["failure_reason"] == "runner_error"
     assert result.completed_at is not None
+
+
+def test_run_workflow_cancellation() -> None:
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    cancel_event = threading.Event()
+    cancel_event.set()
+    result = run_workflow(cfg, _scenario(), evaluation_id="eval_1", cancel_event=cancel_event)
+    assert result.status == ExecutionStatus.CANCELLED
+    assert result.metadata["failure_reason"] == "execution_cancelled"
+    assert [e.event_type for e in result.events] == [
+        ExecutionEventType.WORKFLOW_STARTED,
+        ExecutionEventType.TERMINATION,
+    ]
+    assert result.events[1].status == ExecutionStatus.CANCELLED

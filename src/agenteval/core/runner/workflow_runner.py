@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime, timezone
 import threading
@@ -7,6 +7,7 @@ from typing import Any
 from langgraph.pregel import Pregel
 
 from agenteval.core.config.schemas import WorkflowConfig
+from agenteval.core.exceptions import IntegrationError
 from agenteval.core.runner.context_manager import prepare_execution_request
 from agenteval.core.runner.schemas import (
     ExecutionEventType,
@@ -33,6 +34,7 @@ def execute_with_soft_timeout(
     started_at: datetime,
     agent_id: str | None = None,
     timeout_label: str = "Workflow",
+    cancel_event: threading.Event | None = None,
 ) -> ExecutionResult:
     """Run ``fn()`` with optional soft-timeout and bounded background capacity.
 
@@ -66,6 +68,33 @@ def execute_with_soft_timeout(
         agent_id=agent_id,
         status=ExecutionStatus.RUNNING,
     )
+
+    if cancel_event is not None and cancel_event.is_set():
+        completed_at = datetime.now(timezone.utc)
+        collector.record(
+            ExecutionEventType.TERMINATION,
+            timestamp=completed_at,
+            agent_id=agent_id,
+            parent_event_id=root_event.event_id,
+            status=ExecutionStatus.CANCELLED,
+            metadata={"failure_reason": "execution_cancelled"},
+        )
+        return ExecutionResult(
+            execution_id=execution_id,
+            evaluation_id=evaluation_id,
+            scenario_id=scenario_id,
+            repetition_number=repetition_number,
+            agent_id=agent_id,
+            status=ExecutionStatus.CANCELLED,
+            error=f"{timeout_label} execution was cancelled before start.",
+            started_at=started_at,
+            completed_at=completed_at,
+            events=collector.events,
+            metadata={
+                "allow_side_effects": allow_side_effects,
+                "failure_reason": "execution_cancelled",
+            },
+        )
 
     acquired_bg_permit = False
     if timeout_seconds is not None:
@@ -151,6 +180,7 @@ def execute_with_soft_timeout(
                     events=collector.events,
                     metadata={
                         "allow_side_effects": allow_side_effects,
+                        "failure_reason": "soft_timeout",
                         "background_may_still_be_running": True,
                     },
                 )
@@ -181,15 +211,44 @@ def execute_with_soft_timeout(
             events=collector.events,
             metadata={"allow_side_effects": allow_side_effects},
         )
+    except CancelledError:
+        completed_at = datetime.now(timezone.utc)
+        collector.record(
+            ExecutionEventType.TERMINATION,
+            timestamp=completed_at,
+            agent_id=agent_id,
+            parent_event_id=root_event.event_id,
+            status=ExecutionStatus.CANCELLED,
+            metadata={"failure_reason": "execution_cancelled"},
+        )
+        return ExecutionResult(
+            execution_id=execution_id,
+            evaluation_id=evaluation_id,
+            scenario_id=scenario_id,
+            repetition_number=repetition_number,
+            agent_id=agent_id,
+            status=ExecutionStatus.CANCELLED,
+            error=f"{timeout_label} execution was cancelled.",
+            started_at=started_at,
+            completed_at=completed_at,
+            events=collector.events,
+            metadata={
+                "allow_side_effects": allow_side_effects,
+                "failure_reason": "execution_cancelled",
+            },
+        )
     except Exception as exc:
         completed_at = datetime.now(timezone.utc)
+        failure_reason = (
+            "runner_error" if isinstance(exc, (IntegrationError, ValueError)) else "workflow_error"
+        )
         collector.record(
             fail_type,
             timestamp=completed_at,
             agent_id=agent_id,
             parent_event_id=root_event.event_id,
             status=ExecutionStatus.FAILED,
-            metadata={"error": f"{type(exc).__name__}: {exc}"},
+            metadata={"error": f"{type(exc).__name__}: {exc}", "failure_reason": failure_reason},
         )
         return ExecutionResult(
             execution_id=execution_id,
@@ -202,7 +261,10 @@ def execute_with_soft_timeout(
             started_at=started_at,
             completed_at=completed_at,
             events=collector.events,
-            metadata={"allow_side_effects": allow_side_effects},
+            metadata={
+                "allow_side_effects": allow_side_effects,
+                "failure_reason": failure_reason,
+            },
         )
     finally:
         if acquired_bg_permit and not submitted:
@@ -218,6 +280,7 @@ def run_workflow(
     timeout_seconds: float | None = None,
     allow_side_effects: bool = False,
     workflow: Pregel[Any, Any, Any, Any] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> ExecutionResult:
     """Execute a compiled LangGraph workflow for a single scenario repetition.
 
@@ -270,4 +333,5 @@ def run_workflow(
         repetition_number=request.repetition_number,
         started_at=request.context.started_at,
         timeout_label="Workflow",
+        cancel_event=cancel_event,
     )
