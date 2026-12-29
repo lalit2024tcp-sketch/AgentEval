@@ -166,8 +166,72 @@ def test_validate_scenario_valid_agent_and_workflow_scopes() -> None:
     results = validate_scenarios([agent_sc, wf_sc], spec, formalization)
     assert all(r.is_valid for r in results)
     assert results[0].constraint_coverage == ["c_1"]
+    assert results[0].rubric_coverage == ["r_1"]
+    assert results[0].uncovered_constraint_ids == []
+    assert results[0].uncovered_rubric_ids == []
     assert results[1].constraint_coverage == ["c_wf"]
     assert any("collectability" in w for w in results[0].warnings)
+
+
+def test_validate_scenario_workflow_and_agent_ownership_rules() -> None:
+    spec, formalization = _spec_and_formalization()
+
+    # WORKFLOW scenario referencing agent-owned constraint without boundary_id must fail
+    wf_with_agent_ref = _scenario(
+        scenario_id="sc_wf_bad",
+        evaluation_scope=EvaluationScope.WORKFLOW,
+        target_agent_id=None,
+        boundary_id=None,
+        constraint_ids=["c_1"],
+        rubric_ids=[],
+    )
+    wf_res = validate_scenario(wf_with_agent_ref, spec, formalization)
+    assert wf_res.is_valid is False
+    assert any("WORKFLOW scenario cannot reference agent-owned constraint" in e for e in wf_res.errors)
+
+    # AGENT scenario referencing applicable workflow-level constraint is allowed
+    agent_with_wf_ref = _scenario(
+        scenario_id="sc_agent_wf",
+        boundary_id=None,
+        constraint_ids=["c_wf"],
+        rubric_ids=[],
+        evidence_required=["agent_output"],
+    )
+    agent_res = validate_scenario(agent_with_wf_ref, spec, formalization)
+    assert agent_res.is_valid is True
+    assert agent_res.constraint_coverage == ["c_wf"]
+
+
+def test_validate_scenario_unverifiable_expected_behavior_and_duplicates() -> None:
+    spec, formalization = _spec_and_formalization()
+    rubric_only = _scenario(
+        scenario_id="sc_rubric",
+        constraint_ids=[],
+        rubric_ids=["r_1"],
+        evidence_required=["agent_output"],
+    )
+    res = validate_scenario(rubric_only, spec, formalization)
+    assert res.is_valid is True
+    assert res.expected_behavior_valid is False
+    assert res.requires_user_review is True
+    assert any("rubric-only" in w for w in res.warnings)
+
+    dup_a = _scenario(scenario_id="sc_a")
+    dup_b = _scenario(scenario_id="sc_b", approved=False)
+    dup_results = validate_scenarios([dup_a, dup_b], spec, formalization)
+    assert dup_results[0].is_valid is True
+    assert dup_results[1].is_valid is False
+    assert any("Duplicate scenario" in e for e in dup_results[1].errors)
+    assert dup_results[0].uncovered_constraint_ids == ["c_wf"]
+
+
+def test_validate_scenario_conflicting_formalization_id() -> None:
+    spec, formalization = _spec_and_formalization()
+    other = formalization[1].model_copy(
+        update={"formalization_id": "form:b_data", "assumptions": ["Different"]}
+    )
+    with pytest.raises(SpecificationError, match="Conflicting duplicate formalization_id"):
+        validate_scenario(_scenario(), spec, [formalization[0], other])
 
 
 def test_validate_scenario_rejects_wrong_agent_ownership() -> None:

@@ -76,6 +76,9 @@ class ScenarioValidationResult(_StrictScenarioModel):
     errors: list[NonEmptyStr] = Field(default_factory=list)
     warnings: list[NonEmptyStr] = Field(default_factory=list)
     constraint_coverage: list[NonEmptyStr] = Field(default_factory=list)
+    rubric_coverage: list[NonEmptyStr] = Field(default_factory=list)
+    uncovered_constraint_ids: list[NonEmptyStr] = Field(default_factory=list)
+    uncovered_rubric_ids: list[NonEmptyStr] = Field(default_factory=list)
     expected_behavior_valid: bool
     evidence_requirements_valid: bool
     requires_user_review: bool = True

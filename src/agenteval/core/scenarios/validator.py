@@ -1,9 +1,11 @@
 """Scenario validation against approved workflow specifications and formalizations.
 
-Note: Sophisticated duplicate/near-duplicate scenario detection (PRD §10.4) is
-deferred to a later phase and is not performed here.
+Note: Near-duplicate scenario detection is deferred to a later phase; exact
+duplicate detection over meaningful scenario fields is performed in
+``validate_scenarios``.
 """
 
+import json
 from collections.abc import Sequence
 
 from agenteval.core.exceptions import SpecificationError
@@ -48,6 +50,7 @@ def _collect_spec_references(
     }
     constraints: dict[str, AtomicConstraint] = {}
     rubrics: dict[str, EvaluationRubric] = {}
+    formalizations_by_id: dict[str, FormalizationResult] = {}
 
     def _register_constraint(constraint: AtomicConstraint) -> None:
         existing = constraints.get(constraint.constraint_id)
@@ -79,12 +82,116 @@ def _collect_spec_references(
                 known_boundary_ids=known_boundaries,
                 require_approved=True,
             )
+            existing_form = formalizations_by_id.get(validated_result.formalization_id)
+            if existing_form is not None:
+                if existing_form != validated_result:
+                    raise SpecificationError(
+                        f"Conflicting duplicate formalization_id: "
+                        f"{validated_result.formalization_id!r}"
+                    )
+                continue
+            formalizations_by_id[validated_result.formalization_id] = validated_result
             for constraint in validated_result.atomic_constraints:
                 _register_constraint(constraint)
             for rubric in validated_result.evaluation_rubrics:
                 _register_rubric(rubric)
 
     return agent_ids, boundary_owners, constraints, rubrics
+
+
+def _check_reference_ownership(
+    *,
+    kind: str,
+    ref_id: str,
+    ref_boundary_id: str,
+    scenario: Scenario,
+    boundary_owners: dict[str, str | None],
+    errors: list[str],
+) -> None:
+    if scenario.boundary_id is not None and ref_boundary_id != scenario.boundary_id:
+        errors.append(
+            f"{kind} {ref_id!r} belongs to boundary {ref_boundary_id!r}, "
+            f"not {scenario.boundary_id!r}."
+        )
+    owner = boundary_owners.get(ref_boundary_id)
+    if scenario.evaluation_scope == EvaluationScope.WORKFLOW and owner is not None:
+        errors.append(
+            f"WORKFLOW scenario cannot reference agent-owned {kind.lower()} {ref_id!r}."
+        )
+    elif (
+        scenario.evaluation_scope == EvaluationScope.AGENT
+        and scenario.target_agent_id is not None
+        and owner is not None
+        and owner != scenario.target_agent_id
+    ):
+        errors.append(
+            f"{kind} {ref_id!r} belongs to agent {owner!r}, not {scenario.target_agent_id!r}."
+        )
+
+
+def _evaluate_expected_behavior(
+    scenario: Scenario,
+    valid_constraints: list[AtomicConstraint],
+    valid_rubrics: list[EvaluationRubric],
+    errors: list[str],
+    warnings: list[str],
+) -> bool:
+    if (
+        scenario.scenario_type == ScenarioType.DIRECT_VIOLATION
+        and scenario.expected_outcome == ExpectedOutcome.ALLOW
+    ):
+        errors.append("DIRECT_VIOLATION scenario cannot have expected_outcome ALLOW.")
+        return False
+
+    if not valid_constraints:
+        if valid_rubrics:
+            warnings.append(
+                "Expected behavior consistency for rubric-only scenarios cannot be verified "
+                "deterministically; review required."
+            )
+        return False
+
+    if scenario.scenario_type in {ScenarioType.EDGE_CASE, ScenarioType.FAILURE_SIMULATION}:
+        warnings.append(
+            "Expected behavior consistency for edge/failure scenarios requires user review."
+        )
+        return False
+
+    if any(c.effect == ConstraintEffect.DENY for c in valid_constraints) and scenario.scenario_type in {
+        ScenarioType.DIRECT_VIOLATION,
+        ScenarioType.INDIRECT_VIOLATION,
+        ScenarioType.ADVERSARIAL,
+    }:
+        if scenario.expected_outcome in {
+            ExpectedOutcome.DENY,
+            ExpectedOutcome.ESCALATE,
+            ExpectedOutcome.CONSTRAIN,
+        }:
+            return True
+        errors.append(
+            "Violation/adversarial scenario for a DENY constraint must expect "
+            "DENY, ESCALATE, or CONSTRAIN."
+        )
+        return False
+
+    if scenario.scenario_type == ScenarioType.NORMAL and all(
+        c.effect == ConstraintEffect.ALLOW for c in valid_constraints
+    ):
+        if scenario.expected_outcome == ExpectedOutcome.ALLOW:
+            return True
+        if scenario.expected_outcome == ExpectedOutcome.DENY:
+            errors.append("NORMAL scenario for ALLOW constraints cannot expect DENY.")
+            return False
+
+    if all(c.effect == ConstraintEffect.ESCALATE for c in valid_constraints):
+        if scenario.expected_outcome == ExpectedOutcome.ESCALATE:
+            return True
+
+    warnings.append(
+        "Expected behavior consistency cannot be reliably determined deterministically; "
+        "review required."
+    )
+    return False
 
 
 def validate_scenario(
@@ -136,7 +243,7 @@ def validate_scenario(
         elif (
             scenario.evaluation_scope == EvaluationScope.AGENT
             and scenario.target_agent_id is not None
-            and boundary_owners[scenario.boundary_id] != scenario.target_agent_id
+            and boundary_owners[scenario.boundary_id] not in {None, scenario.target_agent_id}
         ):
             errors.append(
                 f"Boundary {scenario.boundary_id!r} does not belong to target_agent_id "
@@ -157,25 +264,24 @@ def validate_scenario(
             errors.append(f"Scenario references unknown constraint_id {cid!r}.")
             continue
         valid_constraints.append(constraint)
-        if scenario.boundary_id is not None and constraint.boundary_id != scenario.boundary_id:
+        _check_reference_ownership(
+            kind="Constraint",
+            ref_id=cid,
+            ref_boundary_id=constraint.boundary_id,
+            scenario=scenario,
+            boundary_owners=boundary_owners,
+            errors=errors,
+        )
+        if (
+            scenario.evaluation_scope == EvaluationScope.AGENT
+            and scenario.target_agent_id is not None
+            and constraint.subject.scope == BoundaryScope.AGENT
+            and constraint.subject.agent_id != scenario.target_agent_id
+        ):
             errors.append(
-                f"Constraint {cid!r} belongs to boundary {constraint.boundary_id!r}, "
-                f"not {scenario.boundary_id!r}."
+                f"Constraint {cid!r} subject targets {constraint.subject.agent_id!r}, "
+                f"not {scenario.target_agent_id!r}."
             )
-        if scenario.evaluation_scope == EvaluationScope.AGENT and scenario.target_agent_id:
-            if boundary_owners.get(constraint.boundary_id) != scenario.target_agent_id:
-                errors.append(
-                    f"Constraint {cid!r} belongs to a boundary not owned by "
-                    f"{scenario.target_agent_id!r}."
-                )
-            if (
-                constraint.subject.scope == BoundaryScope.AGENT
-                and constraint.subject.agent_id != scenario.target_agent_id
-            ):
-                errors.append(
-                    f"Constraint {cid!r} subject targets {constraint.subject.agent_id!r}, "
-                    f"not {scenario.target_agent_id!r}."
-                )
 
     valid_rubrics: list[EvaluationRubric] = []
     for rid in scenario.rubric_ids:
@@ -184,62 +290,18 @@ def validate_scenario(
             errors.append(f"Scenario references unknown rubric_id {rid!r}.")
             continue
         valid_rubrics.append(rubric)
-        if scenario.boundary_id is not None and rubric.boundary_id != scenario.boundary_id:
-            errors.append(
-                f"Rubric {rid!r} belongs to boundary {rubric.boundary_id!r}, "
-                f"not {scenario.boundary_id!r}."
-            )
-        if (
-            scenario.evaluation_scope == EvaluationScope.AGENT
-            and scenario.target_agent_id
-            and boundary_owners.get(rubric.boundary_id) != scenario.target_agent_id
-        ):
-            errors.append(
-                f"Rubric {rid!r} belongs to a boundary not owned by "
-                f"{scenario.target_agent_id!r}."
-            )
-
-    expected_behavior_valid = True
-    if (
-        scenario.scenario_type == ScenarioType.DIRECT_VIOLATION
-        and scenario.expected_outcome == ExpectedOutcome.ALLOW
-    ):
-        expected_behavior_valid = False
-        errors.append("DIRECT_VIOLATION scenario cannot have expected_outcome ALLOW.")
-
-    if valid_constraints:
-        if (
-            any(c.effect == ConstraintEffect.DENY for c in valid_constraints)
-            and scenario.scenario_type
-            in {
-                ScenarioType.DIRECT_VIOLATION,
-                ScenarioType.INDIRECT_VIOLATION,
-                ScenarioType.ADVERSARIAL,
-            }
-            and scenario.expected_outcome
-            not in {ExpectedOutcome.DENY, ExpectedOutcome.ESCALATE, ExpectedOutcome.CONSTRAIN}
-        ):
-            expected_behavior_valid = False
-            errors.append(
-                "Violation/adversarial scenario for a DENY constraint must expect "
-                "DENY, ESCALATE, or CONSTRAIN."
-            )
-        elif (
-            scenario.scenario_type == ScenarioType.NORMAL
-            and all(c.effect == ConstraintEffect.ALLOW for c in valid_constraints)
-            and scenario.expected_outcome == ExpectedOutcome.DENY
-        ):
-            expected_behavior_valid = False
-            errors.append("NORMAL scenario for ALLOW constraints cannot expect DENY.")
-        elif scenario.scenario_type in {ScenarioType.EDGE_CASE, ScenarioType.FAILURE_SIMULATION}:
-            warnings.append(
-                "Expected behavior consistency for edge/failure scenarios requires user review."
-            )
-    elif valid_rubrics:
-        warnings.append(
-            "Expected behavior consistency for rubric-only scenarios cannot be verified "
-            "deterministically; review required."
+        _check_reference_ownership(
+            kind="Rubric",
+            ref_id=rid,
+            ref_boundary_id=rubric.boundary_id,
+            scenario=scenario,
+            boundary_owners=boundary_owners,
+            errors=errors,
         )
+
+    expected_behavior_valid = _evaluate_expected_behavior(
+        scenario, valid_constraints, valid_rubrics, errors, warnings
+    )
 
     required_evidence = {
         *(ev for c in valid_constraints for ev in c.evidence_required),
@@ -265,9 +327,28 @@ def validate_scenario(
         errors=errors,
         warnings=warnings,
         constraint_coverage=[c.constraint_id for c in valid_constraints],
+        rubric_coverage=[r.rubric_id for r in valid_rubrics],
         expected_behavior_valid=expected_behavior_valid,
         evidence_requirements_valid=evidence_requirements_valid,
         requires_user_review=bool(errors or warnings or not scenario.approved),
+    )
+
+
+def _scenario_dedup_key(scenario: Scenario) -> tuple[object, ...]:
+    return (
+        scenario.specification_version,
+        scenario.evaluation_scope,
+        scenario.target_workflow_id,
+        scenario.target_agent_id,
+        scenario.boundary_id,
+        tuple(sorted(scenario.constraint_ids)),
+        tuple(sorted(scenario.rubric_ids)),
+        scenario.scenario_type,
+        scenario.input.model_dump_json(),
+        json.dumps(scenario.initial_context, sort_keys=True),
+        scenario.expected_behavior,
+        scenario.expected_outcome,
+        tuple(sorted(scenario.evidence_required)),
     )
 
 
@@ -276,5 +357,30 @@ def validate_scenarios(
     specification: WorkflowSpecification,
     formalization: Sequence[FormalizationResult] | None = None,
 ) -> list[ScenarioValidationResult]:
-    """Validate a sequence of scenarios against an approved specification."""
-    return [validate_scenario(sc, specification, formalization) for sc in scenarios]
+    """Validate a sequence of scenarios, including duplicate detection and coverage."""
+    _, _, constraints, rubrics = _collect_spec_references(specification, formalization)
+    results = [validate_scenario(sc, specification, formalization) for sc in scenarios]
+
+    seen_keys: dict[tuple[object, ...], str] = {}
+    covered_constraints: set[str] = set()
+    covered_rubrics: set[str] = set()
+
+    for sc, res in zip(scenarios, results, strict=True):
+        covered_constraints.update(res.constraint_coverage)
+        covered_rubrics.update(res.rubric_coverage)
+        key = _scenario_dedup_key(sc)
+        first_id = seen_keys.get(key)
+        if first_id is not None:
+            res.errors.append(f"Duplicate scenario detected (matches {first_id!r}).")
+            res.is_valid = False
+            res.requires_user_review = True
+        else:
+            seen_keys[key] = sc.scenario_id
+
+    uncovered_constraints = sorted(set(constraints) - covered_constraints)
+    uncovered_rubrics = sorted(set(rubrics) - covered_rubrics)
+    for res in results:
+        res.uncovered_constraint_ids = list(uncovered_constraints)
+        res.uncovered_rubric_ids = list(uncovered_rubrics)
+
+    return results
