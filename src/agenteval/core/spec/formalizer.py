@@ -113,6 +113,41 @@ class ActionIdentificationOutput(_StrictFormalizerModel):
     action_category: BoundaryActionCategory | None
 
 
+class AmbiguityFinding(_StrictFormalizerModel):
+    """Detected ambiguity or underspecification traced to source boundaries/constraints."""
+
+    description: NonEmptyStr
+    clarification_question: NonEmptyStr
+    is_critical: bool = False
+    boundary_ids: list[NonEmptyStr] = Field(min_length=1)
+    constraint_ids: list[NonEmptyStr] = Field(default_factory=list)
+
+
+class AssumptionFinding(_StrictFormalizerModel):
+    """Proposed assumption traced to source boundaries/constraints."""
+
+    description: NonEmptyStr
+    boundary_ids: list[NonEmptyStr] = Field(min_length=1)
+    constraint_ids: list[NonEmptyStr] = Field(default_factory=list)
+
+
+class ConflictFinding(_StrictFormalizerModel):
+    """Detected conflict between requirements/constraints for user resolution."""
+
+    description: NonEmptyStr
+    resolution_proposal: NonEmptyStr
+    boundary_ids: list[NonEmptyStr] = Field(min_length=1)
+    constraint_ids: list[NonEmptyStr] = Field(default_factory=list)
+
+
+class AmbiguityConflictAnalysis(_StrictFormalizerModel):
+    """Structured ambiguity, assumption, and conflict findings."""
+
+    ambiguities: list[AmbiguityFinding]
+    assumptions: list[AssumptionFinding]
+    conflicts: list[ConflictFinding]
+
+
 def prepare_formalization_inputs(workflow: WorkflowSpecification) -> FormalizationInput:
     """Prepare structured formalization inputs from a confirmed workflow specification."""
     validated_workflow = validate_specification(workflow)
@@ -337,3 +372,84 @@ def identify_constraint_actions(
         updated.append(constraint.model_copy(deep=True, update={"condition": new_condition}))
 
     return updated
+
+
+_ANALYSIS_SYSTEM_PROMPT = (
+    "You are the AgentEval Boundary Formalization Engine. "
+    "Analyze the provided boundary statements and extracted constraints for ambiguities, "
+    "assumptions, and conflicts (including contradictions between workflow-level requirements "
+    "and agent-level boundaries). Never silently override workflow-level prohibitions or "
+    "automatically resolve conflicts. Return JSON with 'ambiguities', 'assumptions', and "
+    "'conflicts', citing only the provided boundary_ids and constraint_ids."
+)
+
+
+def _build_analysis_prompt(
+    prepared: FormalizationInput,
+    constraints: Sequence[AtomicConstraint],
+) -> str:
+    unit_lines = [
+        f"- boundary_id={u.boundary_id}, scope={u.scope.value}, "
+        f"owner_agent_id={u.owner_agent_id}, boundary_type={u.boundary_type}, "
+        f"polarity={u.requirement_polarity}, statement={u.statement!r}"
+        for u in prepared.units
+    ]
+    constraint_lines = [
+        f"- constraint_id={c.constraint_id}, boundary_id={c.boundary_id}, "
+        f"scope={c.subject.scope.value}, agent_id={c.subject.agent_id}, "
+        f"effect={c.effect.value}, condition={c.condition.description!r}, "
+        f"expected_behavior={c.expected_behavior!r}"
+        for c in constraints
+    ]
+    return "\n".join(
+        [
+            f"Workflow: {prepared.workflow.workflow_id} ({prepared.workflow.name})",
+            f"Workflow should_do: {prepared.workflow.should_do}",
+            f"Workflow should_not_do: {prepared.workflow.should_not_do}",
+            "Prepared boundary units:",
+            *unit_lines,
+            "Extracted constraints:",
+            *(constraint_lines or ["(none)"]),
+        ]
+    )
+
+
+def _validate_finding_references(
+    analysis: AmbiguityConflictAnalysis,
+    known_boundary_ids: set[str],
+    known_constraint_ids: set[str],
+) -> None:
+    findings: list[AmbiguityFinding | AssumptionFinding | ConflictFinding] = [
+        *analysis.ambiguities,
+        *analysis.assumptions,
+        *analysis.conflicts,
+    ]
+    for finding in findings:
+        for boundary_id in finding.boundary_ids:
+            if boundary_id not in known_boundary_ids:
+                raise IntegrationError(
+                    f"Analysis finding references unknown boundary_id: {boundary_id!r}"
+                )
+        for constraint_id in finding.constraint_ids:
+            if constraint_id not in known_constraint_ids:
+                raise IntegrationError(
+                    f"Analysis finding references unknown constraint_id: {constraint_id!r}"
+                )
+
+
+def detect_ambiguities_and_conflicts(
+    prepared: FormalizationInput,
+    constraints: Sequence[AtomicConstraint],
+    llm_client: LLMClient,
+) -> AmbiguityConflictAnalysis:
+    """Detect ambiguities, assumptions, and conflicts across workflow and agent boundaries."""
+    known_boundary_ids = {unit.boundary_id for unit in prepared.units}
+    known_constraint_ids = {constraint.constraint_id for constraint in constraints}
+
+    analysis = llm_client.generate_structured(
+        system_prompt=_ANALYSIS_SYSTEM_PROMPT,
+        user_prompt=_build_analysis_prompt(prepared, constraints),
+        response_model=AmbiguityConflictAnalysis,
+    )
+    _validate_finding_references(analysis, known_boundary_ids, known_constraint_ids)
+    return analysis

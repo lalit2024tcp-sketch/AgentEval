@@ -9,6 +9,7 @@ from agenteval.core.exceptions import IntegrationError, SpecificationError
 from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.spec.formalizer import (
     ACTION_VOCABULARY,
+    detect_ambiguities_and_conflicts,
     extract_atomic_constraints,
     identify_constraint_actions,
     prepare_formalization_inputs,
@@ -325,3 +326,90 @@ def test_identify_constraint_actions_rejects_invalid_or_inconsistent_outputs(
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
         with pytest.raises(IntegrationError):
             identify_constraint_actions([constraint], client)
+
+
+def test_detect_ambiguities_and_conflicts_returns_traced_findings() -> None:
+    spec = _workflow_spec(
+        should_do=[],
+        should_not_do=["Never share customer emails"],
+        boundaries=[
+            BoundarySpecification(
+                boundary_id="b_data",
+                boundary_type=BoundaryType.DATA,
+                description="Share relevant contact details when helpful.",
+                scope=BoundaryScope.AGENT,
+                owner_agent_id="researcher",
+            )
+        ],
+    )
+    prepared = prepare_formalization_inputs(spec)
+    constraint = _sample_constraint()
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        payload = {
+            "ambiguities": [
+                {
+                    "description": "'When helpful' is underspecified.",
+                    "clarification_question": "Which user roles may receive contact details?",
+                    "is_critical": True,
+                    "boundary_ids": ["b_data"],
+                    "constraint_ids": ["c_1"],
+                }
+            ],
+            "assumptions": [
+                {
+                    "description": "Applies only to external responses.",
+                    "boundary_ids": ["b_data"],
+                    "constraint_ids": [],
+                }
+            ],
+            "conflicts": [
+                {
+                    "description": "Agent rule may allow sharing emails prohibited by workflow.",
+                    "resolution_proposal": "Restrict agent rule to non-email contact info.",
+                    "boundary_ids": ["wf:wf_support:should_not_do:1", "b_data"],
+                    "constraint_ids": ["c_1"],
+                }
+            ],
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        analysis = detect_ambiguities_and_conflicts(prepared, [constraint], client)
+
+    assert len(analysis.ambiguities) == 1
+    assert analysis.ambiguities[0].is_critical is True
+    assert analysis.ambiguities[0].boundary_ids == ["b_data"]
+    assert len(analysis.assumptions) == 1
+    assert len(analysis.conflicts) == 1
+    assert analysis.conflicts[0].boundary_ids == ["wf:wf_support:should_not_do:1", "b_data"]
+    assert analysis.conflicts[0].constraint_ids == ["c_1"]
+
+
+def test_detect_ambiguities_and_conflicts_rejects_unknown_references() -> None:
+    spec = _workflow_spec(should_do=["Cite sources"], should_not_do=[])
+    prepared = prepare_formalization_inputs(spec)
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+
+    def bad_ref_handler(_: httpx.Request) -> httpx.Response:
+        payload = {
+            "ambiguities": [
+                {
+                    "description": "Unclear source format.",
+                    "clarification_question": "What citation format is required?",
+                    "is_critical": False,
+                    "boundary_ids": ["unknown_boundary"],
+                    "constraint_ids": [],
+                }
+            ],
+            "assumptions": [],
+            "conflicts": [],
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(bad_ref_handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(IntegrationError, match="unknown boundary_id"):
+            detect_ambiguities_and_conflicts(prepared, [], client)
