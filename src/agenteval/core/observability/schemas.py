@@ -69,8 +69,17 @@ class ObservabilityReport(_StrictObservabilityModel):
     def _validate_generated_at(cls, value: datetime) -> datetime:
         return _require_utc_datetime(value)
 
+    @field_validator("instrumented_agents", "uninstrumented_agents", "unobserved_paths")
+    @classmethod
+    def _validate_unique_lists(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("Duplicate entries are not allowed.")
+        return value
+
     @model_validator(mode="after")
     def _validate_counts_and_status(self) -> "ObservabilityReport":
+        if set(self.instrumented_agents) & set(self.uninstrumented_agents):
+            raise ValueError("Agents cannot appear in both instrumented_agents and uninstrumented_agents.")
         if self.total_expected_operations is not None:
             total = (
                 self.observed_operations

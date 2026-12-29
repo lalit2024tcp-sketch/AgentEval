@@ -122,3 +122,34 @@ def test_observability_schemas_and_validation() -> None:
 
     with pytest.raises(ValidationError):
         RedactionConfig(redact_patterns=["[unclosed"])
+
+    full_report = ObservabilityReport(
+        report_id="obs_full",
+        evaluation_id="eval_1",
+        overall_status=ObservabilityStatus.FULL,
+        total_expected_operations=2,
+        observed_operations=2,
+        instrumented_agents=["analyzer"],
+        coverage_percentage=100.0,
+        generated_at=NOW,
+    )
+    assert full_report.overall_status == ObservabilityStatus.FULL
+
+    with pytest.raises(ValidationError):
+        ObservabilityReport(
+            report_id="obs_dup",
+            evaluation_id="eval_1",
+            overall_status=ObservabilityStatus.PARTIAL,
+            instrumented_agents=["a", "a"],
+            generated_at=NOW,
+        )
+
+    with pytest.raises(ValidationError):
+        ObservabilityReport(
+            report_id="obs_overlap",
+            evaluation_id="eval_1",
+            overall_status=ObservabilityStatus.PARTIAL,
+            instrumented_agents=["a"],
+            uninstrumented_agents=["a"],
+            generated_at=NOW,
+        )
