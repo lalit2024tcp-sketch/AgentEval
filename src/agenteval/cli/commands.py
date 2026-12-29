@@ -1,9 +1,32 @@
+from pathlib import Path
+
 import typer
 
+from agenteval.cli.init import run_init
+from agenteval.core.exceptions import AgentEvalError
+from agenteval.core.llm import LLMProvider
 
-def init_command() -> None:
+
+def init_command(
+    config: Path = typer.Option(
+        Path("agenteval.yaml"),
+        "--config",
+        "-c",
+        help="Path to agenteval.yaml configuration file.",
+    ),
+    provider: LLMProvider = typer.Option(
+        LLMProvider.GROQ,
+        "--provider",
+        "-p",
+        help="LLM provider to use for boundary formalization.",
+    ),
+) -> None:
     """Initialize or update project evaluation setup."""
-    typer.echo("agenteval init is not implemented yet.")
+    try:
+        run_init(config_path=config, provider=provider)
+    except AgentEvalError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 def run_command() -> None:

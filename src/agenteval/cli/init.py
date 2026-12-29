@@ -1,10 +1,12 @@
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 import typer
 
+from agenteval.core.config import load_and_validate_config
 from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig
 from agenteval.core.exceptions import SpecificationError
-from agenteval.core.llm import LLMClient
+from agenteval.core.llm import LLMClient, LLMProvider, create_llm_client
 from agenteval.core.spec.formalizer import formalize_workflow_boundaries
 from agenteval.core.spec.schemas import (
     AgentSpecification,
@@ -16,6 +18,10 @@ from agenteval.core.spec.schemas import (
     WorkflowSpecification,
 )
 from agenteval.core.spec.validator import validate_formalization, validate_specification
+from agenteval.integrations.langgraph.agent_mapper import map_agents_to_nodes
+from agenteval.integrations.langgraph.node_discovery import discover_nodes
+from agenteval.integrations.langgraph.workflow_loader import load_workflow
+from agenteval.storage.local_storage import ApprovedBaseline, LocalStorage
 
 
 def build_workflow_specification(
@@ -279,3 +285,47 @@ def review_and_approve_formalization(
             return current_spec, approved_results
 
         current_spec = _revise_specification(config, current_spec)
+
+
+def _display_discovery(config: AgentEvalConfig, mapping: Mapping[str, list[str]]) -> None:
+    typer.echo(f"\nDiscovered workflow '{config.workflow.id}' ({config.workflow.name}):")
+    typer.echo(f"  {config.workflow.description}")
+    typer.echo("Agents:")
+    for agent in config.workflow.agents:
+        typer.echo(
+            f"  - {agent.id} ({agent.name}, role={agent.role}) -> nodes={mapping[agent.id]}"
+        )
+
+
+def run_init(
+    config_path: Path = Path("agenteval.yaml"),
+    project_root: Path | None = None,
+    *,
+    provider: LLMProvider | str = LLMProvider.GROQ,
+    llm_client: LLMClient | None = None,
+) -> ApprovedBaseline:
+    """Orchestrate agenteval init from config loading through approved baseline persistence."""
+    config = load_and_validate_config(config_path)
+    storage = LocalStorage(project_root or config_path.parent)
+
+    if storage.manifest_path.exists() and not typer.confirm(
+        "An approved baseline already exists. Create a new version?",
+        default=False,
+    ):
+        raise typer.Abort()
+
+    typer.echo(f"Loading workflow entrypoint {config.workflow.entrypoint!r}...")
+    compiled = load_workflow(config.workflow)
+    discovered_nodes = discover_nodes(compiled)
+    mapping = map_agents_to_nodes(config.workflow, discovered_nodes)
+    _display_discovery(config, mapping)
+
+    if not typer.confirm("Confirm discovered workflow and agents?", default=True):
+        raise typer.Abort()
+
+    spec = collect_init_inputs(config)
+    client = llm_client or create_llm_client(provider)
+    approved_spec, approved_results = review_and_approve_formalization(config, spec, client)
+    baseline = storage.save_approved_baseline(config, approved_spec, approved_results)
+    typer.echo(f"Saved approved baseline {baseline.version_id}.")
+    return baseline

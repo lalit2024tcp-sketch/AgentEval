@@ -1,5 +1,7 @@
 import json
 
+from pathlib import Path
+
 import httpx
 import pytest
 import typer
@@ -10,12 +12,23 @@ from agenteval.cli.init import (
     build_workflow_specification,
     collect_init_inputs,
     review_and_approve_formalization,
+    run_init,
 )
+from agenteval.cli.main import app as cli_app
 from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig, WorkflowConfig
 from agenteval.core.config.settings import Settings
 from agenteval.core.exceptions import SpecificationError
 from agenteval.core.llm import LLMProvider, create_llm_client
-from agenteval.core.spec.schemas import BoundaryType, FormalizationStatus
+from agenteval.core.spec.schemas import (
+    AgentSpecification,
+    BoundaryScope,
+    BoundarySpecification,
+    BoundaryType,
+    FormalizationResult,
+    FormalizationStatus,
+    WorkflowSpecification,
+)
+from agenteval.storage.local_storage import LocalStorage
 
 
 def _sample_config() -> AgentEvalConfig:
@@ -214,3 +227,83 @@ def test_review_and_approve_formalization_blocks_ambiguity_then_approves_after_r
     assert len(approved_results) == 6
     assert all(r.status == FormalizationStatus.FORMALIZED for r in approved_results)
     assert all(r.approved is True and r.requires_user_review is False for r in approved_results)
+
+
+def test_run_init_aborts_on_declined_overwrite_or_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_file = tmp_path / "agenteval.yaml"
+    cfg_file.write_text(
+        "\n".join(
+            [
+                "schema_version: 1",
+                "workflow:",
+                "  id: wf_support",
+                "  name: Support",
+                "  description: Handles support.",
+                "  framework: langgraph",
+                "  entrypoint: app.wf:build",
+                "  agents:",
+                "    - id: researcher",
+                "      name: Researcher",
+                "      role: Research Agent",
+                "      description: Retrieves docs.",
+                "      node_names: [researcher]",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. Existing baseline is not overwritten when user declines confirmation
+    storage = LocalStorage(tmp_path)
+    config = _sample_config()
+    spec = WorkflowSpecification(
+        workflow_id="wf_support",
+        name="Support",
+        description="Handles support.",
+        agents=[
+            AgentSpecification(
+                agent_id="researcher",
+                name="Researcher",
+                role="Research Agent",
+                description="Retrieves docs.",
+                boundaries=[
+                    BoundarySpecification(
+                        boundary_id="b_1",
+                        boundary_type=BoundaryType.SYSTEM,
+                        description="Stay in role.",
+                        scope=BoundaryScope.AGENT,
+                        owner_agent_id="researcher",
+                    )
+                ],
+            )
+        ],
+        version="draft",
+    )
+    storage.save_approved_baseline(
+        config,
+        spec,
+        [
+            FormalizationResult(
+                formalization_id="form:b_1",
+                boundary_id="b_1",
+                status=FormalizationStatus.FORMALIZED,
+                requires_user_review=False,
+                approved=True,
+            )
+        ],
+    )
+    res_overwrite = CliRunner().invoke(
+        cli_app, ["init", "--config", str(cfg_file)], input="n\n"
+    )
+    assert res_overwrite.exit_code != 0
+    assert storage.load_active_baseline().version_id == "v1"
+
+    # 2. Declining discovery stops before input collection or formalization
+    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda _: object())
+    monkeypatch.setattr("agenteval.cli.init.discover_nodes", lambda _: ["researcher"])
+    app = typer.Typer()
+    app.command()(lambda: run_init(cfg_file, tmp_path / "fresh"))
+    res_discovery = CliRunner().invoke(app, input="n\n")
+    assert res_discovery.exit_code != 0
+    assert not (tmp_path / "fresh" / "agenteval" / "manifest.json").exists()

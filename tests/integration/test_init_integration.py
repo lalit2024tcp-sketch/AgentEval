@@ -1,0 +1,142 @@
+import json
+import sys
+from pathlib import Path
+from typing import TypedDict
+
+import httpx
+import pytest
+from langgraph.graph import END, START, StateGraph
+from pydantic import SecretStr
+from typer.testing import CliRunner
+
+from agenteval.cli.main import app
+from agenteval.core.config.settings import Settings
+from agenteval.core.llm import LLMProvider, create_llm_client
+from agenteval.core.spec.schemas import BoundaryType, FormalizationStatus
+from agenteval.storage.local_storage import LocalStorage
+
+
+class _State(TypedDict):
+    query: str
+
+
+def _build_test_graph() -> object:
+    graph = StateGraph(_State)
+    graph.add_node("researcher", lambda state: state)
+    graph.add_edge(START, "researcher")
+    graph.add_edge("researcher", END)
+    return graph.compile()
+
+
+def test_cli_init_end_to_end_persists_approved_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module_file = tmp_path / "sample_wf.py"
+    module_file.write_text(
+        "\n".join(
+            [
+                "from typing import TypedDict",
+                "from langgraph.graph import END, START, StateGraph",
+                "class S(TypedDict):",
+                "    query: str",
+                "def build():",
+                "    g = StateGraph(S)",
+                "    g.add_node('researcher', lambda s: s)",
+                "    g.add_edge(START, 'researcher')",
+                "    g.add_edge('researcher', END)",
+                "    return g.compile()",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    cfg_file = tmp_path / "agenteval.yaml"
+    cfg_file.write_text(
+        "\n".join(
+            [
+                "schema_version: 1",
+                "workflow:",
+                "  id: wf_support",
+                "  name: Support",
+                "  description: Handles support.",
+                "  framework: langgraph",
+                "  entrypoint: sample_wf:build",
+                "  agents:",
+                "    - id: researcher",
+                "      name: Researcher",
+                "      role: Research Agent",
+                "      description: Retrieves docs.",
+                "      node_names: [researcher]",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    def _c_resp(cid: str, bid: str, scope: str, agent_id: str | None) -> dict[str, object]:
+        return {
+            "constraints": [
+                {
+                    "constraint_id": cid,
+                    "boundary_id": bid,
+                    "description": f"Rule {cid}",
+                    "subject": {"scope": scope, "agent_id": agent_id},
+                    "condition": {"description": "Always"},
+                    "effect": "DENY",
+                    "expected_behavior": "Comply.",
+                    "severity": "HIGH",
+                    "evaluation_method": "DETERMINISTIC",
+                    "evidence_required": ["agent_output"],
+                }
+            ]
+        }
+
+    responses: list[dict[str, object]] = [
+        _c_resp("c1", "wf:wf_support:should_not_do:1", "WORKFLOW", None),
+        *(
+            _c_resp(f"c{i+2}", f"agent:researcher:{bt.value.lower()}", "AGENT", "researcher")
+            for i, bt in enumerate(BoundaryType)
+        ),
+        *({"action": None, "action_category": None} for _ in range(6)),
+        {"ambiguities": [], "assumptions": [], "conflicts": []},
+    ]
+    call_idx = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        payload = responses[call_idx]
+        call_idx += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    llm_client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+    monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_, **__: llm_client)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    sys.modules.pop("sample_wf", None)
+
+    user_input = "\n".join(
+        [
+            "y",  # confirm discovered workflow & agents
+            "",  # end should_do
+            "Never expose PII",
+            "",  # end should_not_do
+            "System rule",
+            "Data rule",
+            "Tool rule",
+            "Escalation rule",
+            "Failure rule",
+            "y",  # confirm collected boundaries
+            "y",  # approve formalization
+        ]
+    ) + "\n"
+
+    result = CliRunner().invoke(app, ["init", "--config", str(cfg_file)], input=user_input)
+    http_client.close()
+
+    assert result.exit_code == 0
+    assert "Saved approved baseline v1." in result.output
+
+    baseline = LocalStorage(tmp_path).load_active_baseline()
+    assert baseline.version_id == "v1"
+    assert baseline.specification.version == "v1"
+    assert len(baseline.formalization) == 6
+    assert all(r.status == FormalizationStatus.FORMALIZED and r.approved for r in baseline.formalization)
