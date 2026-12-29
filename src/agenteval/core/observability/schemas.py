@@ -77,8 +77,11 @@ class ObservabilityReport(_StrictObservabilityModel):
                 + self.partially_observed_operations
                 + self.unobserved_operations
             )
-            if total > self.total_expected_operations:
-                raise ValueError("Operation counts cannot exceed total_expected_operations.")
+            if total != self.total_expected_operations:
+                raise ValueError(
+                    "observed_operations + partially_observed_operations + "
+                    "unobserved_operations must equal total_expected_operations."
+                )
             if self.total_expected_operations == 0 and self.coverage_percentage is not None:
                 raise ValueError("coverage_percentage cannot be set when total_expected_operations is 0.")
         elif self.coverage_percentage is not None:
@@ -91,4 +94,13 @@ class ObservabilityReport(_StrictObservabilityModel):
             or self.unobserved_paths
         ):
             raise ValueError("FULL observability cannot have unobserved or partially observed items.")
+        if (
+            self.overall_status == ObservabilityStatus.LIMITED
+            and self.total_expected_operations is not None
+            and self.total_expected_operations > 0
+            and self.observed_operations == self.total_expected_operations
+            and not self.uninstrumented_agents
+            and not self.unobserved_paths
+        ):
+            raise ValueError("LIMITED observability is inconsistent with 100% observed operations.")
         return self

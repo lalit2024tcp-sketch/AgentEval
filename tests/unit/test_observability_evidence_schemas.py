@@ -92,7 +92,17 @@ def test_observability_schemas_and_validation() -> None:
             evaluation_id="eval_1",
             overall_status=ObservabilityStatus.LIMITED,
             total_expected_operations=2,
-            observed_operations=3,
+            observed_operations=1,
+            generated_at=NOW,
+        )
+
+    with pytest.raises(ValidationError):
+        ObservabilityReport(
+            report_id="obs_1",
+            evaluation_id="eval_1",
+            overall_status=ObservabilityStatus.LIMITED,
+            total_expected_operations=2,
+            observed_operations=2,
             generated_at=NOW,
         )
 
