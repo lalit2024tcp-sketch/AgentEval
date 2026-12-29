@@ -302,12 +302,21 @@ def _index_dependencies(
                 boundary.description,
                 boundary.scope,
                 boundary.owner_agent_id,
+                tuple(sorted(boundary.constraints, key=lambda c: c.constraint_id)),
+                tuple(sorted(boundary.rubrics, key=lambda r: r.rubric_id)),
             )
             for c in boundary.constraints:
                 constraints[c.constraint_id] = c
             for r in boundary.rubrics:
                 rubrics[r.rubric_id] = r
     for res in formalization:
+        if res.boundary_id in boundaries:
+            base = boundaries[res.boundary_id]
+            boundaries[res.boundary_id] = (
+                base,
+                tuple(sorted(res.atomic_constraints, key=lambda c: c.constraint_id)),
+                tuple(sorted(res.evaluation_rubrics, key=lambda r: r.rubric_id)),
+            )
         for c in res.atomic_constraints:
             constraints[c.constraint_id] = c
         for r in res.evaluation_rubrics:
