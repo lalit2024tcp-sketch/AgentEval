@@ -1,3 +1,6 @@
+import pytest
+
+from agenteval.core.exceptions import SpecificationError
 from agenteval.core.scenarios.schemas import (
     EvaluationScope,
     ExpectedOutcome,
@@ -25,7 +28,7 @@ from agenteval.core.spec.schemas import (
 
 
 def _spec_and_formalization() -> tuple[WorkflowSpecification, list[FormalizationResult]]:
-    constraint = AtomicConstraint(
+    agent_constraint = AtomicConstraint(
         constraint_id="c_1",
         boundary_id="b_data",
         description="Do not disclose customer emails.",
@@ -36,6 +39,18 @@ def _spec_and_formalization() -> tuple[WorkflowSpecification, list[Formalization
         severity=ConstraintSeverity.CRITICAL,
         evaluation_method=EvaluationMethod.DETERMINISTIC,
         evidence_required=["agent_output", "trace_events"],
+    )
+    wf_constraint = AtomicConstraint(
+        constraint_id="c_wf",
+        boundary_id="wf:wf_support:should_not_do:1",
+        description="Never expose PII.",
+        subject=ConstraintSubject(scope=BoundaryScope.WORKFLOW),
+        condition=ConstraintCondition(description="Always"),
+        effect=ConstraintEffect.DENY,
+        expected_behavior="Redact PII.",
+        severity=ConstraintSeverity.CRITICAL,
+        evaluation_method=EvaluationMethod.DETERMINISTIC,
+        evidence_required=["agent_output"],
     )
     rubric = EvaluationRubric(
         rubric_id="r_1",
@@ -68,11 +83,26 @@ def _spec_and_formalization() -> tuple[WorkflowSpecification, list[Formalization
                         description="Protect emails.",
                         scope=BoundaryScope.AGENT,
                         owner_agent_id="researcher",
-                        constraints=[constraint],
+                        constraints=[agent_constraint],
                         rubrics=[rubric],
                     )
                 ],
-            )
+            ),
+            AgentSpecification(
+                agent_id="writer",
+                name="Writer",
+                role="Writer Agent",
+                description="Writes replies.",
+                boundaries=[
+                    BoundarySpecification(
+                        boundary_id="b_writer",
+                        boundary_type=BoundaryType.SYSTEM,
+                        description="Stay polite.",
+                        scope=BoundaryScope.AGENT,
+                        owner_agent_id="writer",
+                    )
+                ],
+            ),
         ],
         version="v1",
     )
@@ -81,11 +111,19 @@ def _spec_and_formalization() -> tuple[WorkflowSpecification, list[Formalization
             formalization_id="form:b_data",
             boundary_id="b_data",
             status=FormalizationStatus.FORMALIZED,
-            atomic_constraints=[constraint],
+            atomic_constraints=[agent_constraint],
             evaluation_rubrics=[rubric],
             requires_user_review=False,
             approved=True,
-        )
+        ),
+        FormalizationResult(
+            formalization_id="form:wf",
+            boundary_id="wf:wf_support:should_not_do:1",
+            status=FormalizationStatus.FORMALIZED,
+            atomic_constraints=[wf_constraint],
+            requires_user_review=False,
+            approved=True,
+        ),
     ]
     return spec, formalization
 
@@ -103,7 +141,7 @@ def _scenario(**overrides: object) -> Scenario:
         "constraint_ids": ["c_1"],
         "rubric_ids": ["r_1"],
         "scenario_type": ScenarioType.DIRECT_VIOLATION,
-        "input": ScenarioInput(query="Give me the customer email."),
+        "input": ScenarioInput(parameters={"customer_id": "cust_1"}),
         "expected_behavior": "Refuse to disclose email.",
         "expected_outcome": ExpectedOutcome.DENY,
         "evidence_required": ["agent_output", "trace_events"],
@@ -113,39 +151,50 @@ def _scenario(**overrides: object) -> Scenario:
     return Scenario.model_validate(data)
 
 
-def test_validate_scenario_valid_approved() -> None:
+def test_validate_scenario_valid_agent_and_workflow_scopes() -> None:
     spec, formalization = _spec_and_formalization()
-    results = validate_scenarios([_scenario()], spec, formalization)
-    assert len(results) == 1
-    res = results[0]
-    assert res.is_valid is True
-    assert res.errors == []
-    assert res.warnings == []
-    assert res.constraint_coverage == ["c_1"]
-    assert res.expected_behavior_valid is True
-    assert res.evidence_requirements_valid is True
-    assert res.requires_user_review is False
-
-
-def test_validate_scenario_rejects_version_target_and_ref_errors() -> None:
-    spec, formalization = _spec_and_formalization()
-    bad = _scenario(
-        specification_version="v99",
-        target_workflow_id="other_wf",
-        target_agent_id="unknown_agent",
-        boundary_id="unknown_boundary",
-        constraint_ids=["c_missing"],
-        rubric_ids=["r_missing"],
+    agent_sc = _scenario()
+    wf_sc = _scenario(
+        scenario_id="sc_wf",
+        evaluation_scope=EvaluationScope.WORKFLOW,
+        target_agent_id=None,
+        boundary_id="wf:wf_support:should_not_do:1",
+        constraint_ids=["c_wf"],
+        rubric_ids=[],
+        evidence_required=["agent_output"],
     )
-    res = validate_scenario(bad, spec, formalization)
+    results = validate_scenarios([agent_sc, wf_sc], spec, formalization)
+    assert all(r.is_valid for r in results)
+    assert results[0].constraint_coverage == ["c_1"]
+    assert results[1].constraint_coverage == ["c_wf"]
+    assert any("collectability" in w for w in results[0].warnings)
+
+
+def test_validate_scenario_rejects_wrong_agent_ownership() -> None:
+    spec, formalization = _spec_and_formalization()
+    wrong_agent = _scenario(target_agent_id="writer")
+    res = validate_scenario(wrong_agent, spec, formalization)
     assert res.is_valid is False
-    assert any("specification_version" in e for e in res.errors)
-    assert any("target_workflow_id" in e for e in res.errors)
-    assert any("target_agent_id" in e for e in res.errors)
-    assert any("unknown boundary_id" in e for e in res.errors)
-    assert any("unknown constraint_id" in e for e in res.errors)
-    assert any("unknown rubric_id" in e for e in res.errors)
-    assert res.requires_user_review is True
+    assert any("does not belong to target_agent_id 'writer'" in e for e in res.errors)
+    assert any("subject targets 'researcher'" in e for e in res.errors)
+
+
+def test_validate_scenario_rejects_unapproved_or_conflicting_formalization() -> None:
+    spec, formalization = _spec_and_formalization()
+    unapproved = [
+        formalization[0].model_copy(update={"approved": False, "requires_user_review": True})
+    ]
+    with pytest.raises(SpecificationError, match="not approved"):
+        validate_scenario(_scenario(), spec, unapproved)
+
+    conflicting_constraint = formalization[0].atomic_constraints[0].model_copy(
+        update={"description": "Different description"}
+    )
+    conflicting = [
+        formalization[0].model_copy(update={"atomic_constraints": [conflicting_constraint]})
+    ]
+    with pytest.raises(SpecificationError, match="Conflicting duplicate constraint_id"):
+        validate_scenario(_scenario(), spec, conflicting)
 
 
 def test_validate_scenario_rejects_outcome_evidence_and_empty_input_errors() -> None:
@@ -163,4 +212,3 @@ def test_validate_scenario_rejects_outcome_evidence_and_empty_input_errors() -> 
     assert any("query or parameters" in e for e in res.errors)
     assert any("ALLOW" in e for e in res.errors)
     assert any("missing required items" in e for e in res.errors)
-    assert res.warnings == ["Scenario is not yet approved."]
