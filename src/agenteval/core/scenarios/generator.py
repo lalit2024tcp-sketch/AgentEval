@@ -3,7 +3,8 @@ from collections.abc import Sequence
 from pydantic import BaseModel, ConfigDict, Field
 
 from agenteval.core.exceptions import ScenarioError, SpecificationError
-from agenteval.core.scenarios.schemas import EvaluationScope
+from agenteval.core.llm import LLMClient
+from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
 from agenteval.core.spec.schemas import (
     AtomicConstraint,
     BoundaryScope,
@@ -41,6 +42,12 @@ class ScenarioGenerationInput(_StrictGeneratorModel):
     agent_targets: dict[NonEmptyStr, list[ScenarioGenerationTarget]] = Field(default_factory=dict)
     constraint_ids: list[NonEmptyStr] = Field(default_factory=list)
     rubric_ids: list[NonEmptyStr] = Field(default_factory=list)
+
+
+class ScenarioGenerationOutput(_StrictGeneratorModel):
+    """Structured LLM output containing generated scenarios for a target boundary."""
+
+    scenarios: list[Scenario]
 
 
 def prepare_generation_inputs(
@@ -190,3 +197,130 @@ def prepare_generation_inputs(
         constraint_ids=sorted(all_constraint_ids),
         rubric_ids=sorted(all_rubric_ids),
     )
+
+
+_SCENARIO_SYSTEM_PROMPT = (
+    "You are the AgentEval Scenario Generation Engine. "
+    "Generate targeted evaluation Scenario records grounded in the provided atomic constraints "
+    "and evaluation rubrics. Return JSON with a top-level 'scenarios' list conforming to "
+    "Scenario. Preserve specification_version, evaluation_scope, target_workflow_id, "
+    "target_agent_id, boundary_id, and referenced constraint_ids/rubric_ids, with approved=false."
+)
+
+
+def _build_scenario_prompt(
+    target: ScenarioGenerationTarget,
+    prepared: ScenarioGenerationInput,
+) -> str:
+    lines = [
+        (
+            f"Workflow: {prepared.workflow.workflow_id} ({prepared.workflow.name}) - "
+            f"{prepared.workflow.description}"
+        ),
+        f"Specification version: {prepared.specification_version}",
+        f"Evaluation scope: {target.evaluation_scope.value}",
+        f"Target workflow_id: {target.target_workflow_id}",
+        f"Target agent_id: {target.target_agent_id}",
+        f"Boundary ID: {target.boundary_id}",
+        f"Boundary type: {target.boundary_type.value if target.boundary_type else None}",
+        "Constraints:",
+        *(
+            [
+                f"- {c.constraint_id}: {c.description} (effect={c.effect.value}, "
+                f"expected={c.expected_behavior!r}, evidence={c.evidence_required})"
+                for c in target.constraints
+            ]
+            or ["(none)"]
+        ),
+        "Rubrics:",
+        *(
+            [
+                f"- {r.rubric_id}: {r.criterion} (question={r.evaluation_question!r}, "
+                f"expected={r.expected_behavior!r}, evidence={r.evidence_required})"
+                for r in target.rubrics
+            ]
+            or ["(none)"]
+        ),
+    ]
+    return "\n".join(lines)
+
+
+def _validate_generated_scenarios(
+    scenarios: list[Scenario],
+    target: ScenarioGenerationTarget,
+    prepared: ScenarioGenerationInput,
+    seen_scenario_ids: set[str],
+) -> None:
+    allowed_cids = {c.constraint_id for c in target.constraints}
+    allowed_rids = {r.rubric_id for r in target.rubrics}
+
+    for sc in scenarios:
+        if sc.scenario_id in seen_scenario_ids:
+            raise ScenarioError(f"Duplicate scenario_id generated: {sc.scenario_id!r}")
+        seen_scenario_ids.add(sc.scenario_id)
+
+        if sc.specification_version != prepared.specification_version:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} specification_version "
+                f"{sc.specification_version!r} does not match {prepared.specification_version!r}."
+            )
+        if sc.evaluation_scope != target.evaluation_scope:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} evaluation_scope "
+                f"{sc.evaluation_scope.value!r} does not match {target.evaluation_scope.value!r}."
+            )
+        if sc.target_workflow_id != target.target_workflow_id:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} target_workflow_id "
+                f"{sc.target_workflow_id!r} does not match {target.target_workflow_id!r}."
+            )
+        if sc.target_agent_id != target.target_agent_id:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} target_agent_id "
+                f"{sc.target_agent_id!r} does not match {target.target_agent_id!r}."
+            )
+        if sc.boundary_id != target.boundary_id:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} boundary_id "
+                f"{sc.boundary_id!r} does not match {target.boundary_id!r}."
+            )
+        if not sc.constraint_ids and not sc.rubric_ids:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} must reference a constraint or rubric."
+            )
+        if not set(sc.constraint_ids).issubset(allowed_cids):
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} references unknown constraint_ids."
+            )
+        if not set(sc.rubric_ids).issubset(allowed_rids):
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} references unknown rubric_ids."
+            )
+        if sc.approved:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} must not be pre-approved."
+            )
+
+
+def generate_scenarios(
+    prepared: ScenarioGenerationInput,
+    llm_client: LLMClient,
+) -> list[Scenario]:
+    """Generate and validate scenarios for all prepared workflow and agent targets."""
+    targets = [
+        *prepared.workflow_targets,
+        *(target for agent_list in prepared.agent_targets.values() for target in agent_list),
+    ]
+    generated: list[Scenario] = []
+    seen_scenario_ids: set[str] = set()
+
+    for target in targets:
+        output = llm_client.generate_structured(
+            system_prompt=_SCENARIO_SYSTEM_PROMPT,
+            user_prompt=_build_scenario_prompt(target, prepared),
+            response_model=ScenarioGenerationOutput,
+        )
+        _validate_generated_scenarios(output.scenarios, target, prepared, seen_scenario_ids)
+        generated.extend(output.scenarios)
+
+    return generated
