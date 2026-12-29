@@ -49,8 +49,8 @@ def _sample_spec() -> WorkflowSpecification:
         workflow_id="wf_support",
         name="Support",
         description="Handles support.",
-        should_do=["Cite sources"],
-        should_not_do=["Expose PII"],
+        should_do=[],
+        should_not_do=[],
         agents=[
             AgentSpecification(
                 agent_id="researcher",
@@ -161,3 +161,56 @@ def test_orphaned_version_dir_is_skipped_and_manifest_integrity_enforced(tmp_pat
     )
     with pytest.raises(StorageError, match="Invalid storage manifest"):
         storage.load_active_baseline()
+
+
+def test_cross_artifact_consistency_and_formalization_completeness(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+    bad_spec = _sample_spec().model_copy(update={"workflow_id": "other_wf"})
+    with pytest.raises(StorageError, match="does not match specification workflow_id"):
+        storage.save_approved_baseline(_sample_config(), bad_spec, _sample_formalization())
+
+    with pytest.raises(StorageError, match="Missing formalization results"):
+        storage.save_approved_baseline(_sample_config(), _sample_spec(), [])
+
+    dup = _sample_formalization() + _sample_formalization()
+    with pytest.raises(StorageError, match="Duplicate formalization result"):
+        storage.save_approved_baseline(_sample_config(), _sample_spec(), dup)
+
+
+def test_invalid_persisted_artifacts_and_version_collision(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+    storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+
+    # Corrupt persisted specification version so it mismatches v1 directory
+    spec_path = storage.versions_dir / "v1" / "specification.json"
+    spec_data = _sample_spec().model_copy(update={"version": "v99"}).model_dump_json(indent=2)
+    spec_path.write_text(spec_data, encoding="utf-8")
+    with pytest.raises(StorageError, match="does not match directory 'v1'"):
+        storage.load_active_baseline()
+
+
+def test_manifest_replace_failure_preserves_active_and_skips_incomplete_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    storage = LocalStorage(tmp_path)
+    storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+
+    real_replace = os.replace
+
+    def fail_on_manifest(src: Path, dst: Path) -> None:
+        if Path(dst) == storage.manifest_path:
+            raise OSError("manifest replace failed")
+        real_replace(src, dst)
+
+    monkeypatch.setattr("agenteval.storage.file_manager.os.replace", fail_on_manifest)
+    with pytest.raises(StorageError, match="Failed to write"):
+        storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+
+    monkeypatch.undo()
+    assert (storage.versions_dir / "v2" / "formalization.json").exists()
+    assert storage.load_active_baseline().version_id == "v1"
+
+    v3 = storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+    assert v3.version_id == "v3"

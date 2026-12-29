@@ -67,6 +67,50 @@ def _known_boundary_ids(spec: WorkflowSpecification) -> set[str]:
     return ids
 
 
+def _validate_config_spec_consistency(
+    config: AgentEvalConfig, spec: WorkflowSpecification
+) -> None:
+    if config.workflow.id != spec.workflow_id:
+        raise StorageError(
+            f"Config workflow.id {config.workflow.id!r} does not match "
+            f"specification workflow_id {spec.workflow_id!r}."
+        )
+    config_agent_ids = {agent.id for agent in config.workflow.agents}
+    spec_agent_ids = {agent.agent_id for agent in spec.agents}
+    if config_agent_ids != spec_agent_ids:
+        raise StorageError(
+            f"Config agents {sorted(config_agent_ids)!r} do not match "
+            f"specification agents {sorted(spec_agent_ids)!r}."
+        )
+
+
+def _validate_formalization_completeness(
+    formalization: Sequence[FormalizationResult],
+    expected_boundary_ids: set[str],
+) -> list[FormalizationResult]:
+    validated: list[FormalizationResult] = []
+    seen_boundary_ids: set[str] = set()
+    for item in formalization:
+        checked = validate_formalization(
+            item,
+            known_boundary_ids=expected_boundary_ids,
+            require_approved=True,
+        )
+        if checked.boundary_id in seen_boundary_ids:
+            raise StorageError(
+                f"Duplicate formalization result for boundary {checked.boundary_id!r}."
+            )
+        seen_boundary_ids.add(checked.boundary_id)
+        validated.append(checked)
+
+    missing = expected_boundary_ids - seen_boundary_ids
+    if missing:
+        raise StorageError(
+            f"Missing formalization results for boundaries: {sorted(missing)!r}"
+        )
+    return validated
+
+
 class LocalStorage:
     """File-based JSON storage for approved configurations, specifications, and formalizations."""
 
@@ -79,18 +123,27 @@ class LocalStorage:
         max_num = 0
         for version_id in manifest.versions:
             max_num = max(max_num, _parse_version_number(version_id))
-        if self.versions_dir.exists():
-            for entry in self.versions_dir.iterdir():
-                if entry.is_dir():
-                    match = _VERSION_RE.match(entry.name)
-                    if match is not None:
-                        max_num = max(max_num, int(match.group(1)))
+        try:
+            if self.versions_dir.exists():
+                for entry in self.versions_dir.iterdir():
+                    if entry.is_dir():
+                        match = _VERSION_RE.match(entry.name)
+                        if match is not None:
+                            max_num = max(max_num, int(match.group(1)))
+        except OSError as exc:
+            raise StorageError(
+                f"Failed to enumerate version directories in {self.versions_dir}: {exc}"
+            ) from exc
         return f"v{max_num + 1}"
 
     def _load_and_validate_version_files(self, version_id: str) -> ApprovedBaseline:
         _parse_version_number(version_id)
         version_dir = self.versions_dir / version_id
-        if not version_dir.is_dir():
+        try:
+            exists = version_dir.is_dir()
+        except OSError as exc:
+            raise StorageError(f"Failed to access version directory {version_dir}: {exc}") from exc
+        if not exists:
             raise StorageError(f"Missing version directory: {version_dir}")
 
         try:
@@ -99,6 +152,7 @@ class LocalStorage:
                 read_text(version_dir / "specification.json")
             )
             spec = validate_specification(raw_spec)
+            _validate_config_spec_consistency(config, spec)
             if spec.version != version_id:
                 raise StorageError(
                     f"Specification version {spec.version!r} does not match directory {version_id!r}."
@@ -107,14 +161,7 @@ class LocalStorage:
                 read_text(version_dir / "formalization.json")
             )
             boundary_ids = _known_boundary_ids(spec)
-            formalization = [
-                validate_formalization(
-                    item,
-                    known_boundary_ids=boundary_ids,
-                    require_approved=True,
-                )
-                for item in raw_formalization
-            ]
+            formalization = _validate_formalization_completeness(raw_formalization, boundary_ids)
         except (ValidationError, SpecificationError) as exc:
             raise StorageError(
                 f"Invalid persisted baseline for version {version_id!r}: {exc}"
@@ -129,7 +176,11 @@ class LocalStorage:
 
     def load_manifest(self) -> StorageManifest:
         """Load and validate the storage manifest and all listed version artifacts."""
-        if not self.manifest_path.exists():
+        try:
+            manifest_exists = self.manifest_path.exists()
+        except OSError as exc:
+            raise StorageError(f"Failed to access manifest {self.manifest_path}: {exc}") from exc
+        if not manifest_exists:
             raise StorageError(f"Storage manifest not found: {self.manifest_path}")
         try:
             manifest = StorageManifest.model_validate_json(read_text(self.manifest_path))
@@ -150,22 +201,27 @@ class LocalStorage:
         try:
             validated_config = AgentEvalConfig.model_validate(config.model_dump())
             validated_spec = validate_specification(specification)
+            _validate_config_spec_consistency(validated_config, validated_spec)
             boundary_ids = _known_boundary_ids(validated_spec)
-            validated_formalization = [
-                validate_formalization(
-                    item,
-                    known_boundary_ids=boundary_ids,
-                    require_approved=True,
-                )
-                for item in formalization
-            ]
+            validated_formalization = _validate_formalization_completeness(
+                formalization, boundary_ids
+            )
         except (ValidationError, SpecificationError) as exc:
             raise StorageError(f"Cannot persist invalid or unapproved baseline: {exc}") from exc
 
-        manifest = self.load_manifest() if self.manifest_path.exists() else StorageManifest()
+        try:
+            manifest_exists = self.manifest_path.exists()
+        except OSError as exc:
+            raise StorageError(f"Failed to access manifest {self.manifest_path}: {exc}") from exc
+        manifest = self.load_manifest() if manifest_exists else StorageManifest()
+
         version_id = self._next_version_id(manifest)
         version_dir = self.versions_dir / version_id
-        if version_dir.exists():
+        try:
+            dir_exists = version_dir.exists()
+        except OSError as exc:
+            raise StorageError(f"Failed to check version directory {version_dir}: {exc}") from exc
+        if dir_exists:
             raise StorageError(f"Version directory already exists: {version_dir}")
 
         versioned_spec = validated_spec.model_copy(deep=True, update={"version": version_id})
