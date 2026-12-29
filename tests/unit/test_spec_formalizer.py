@@ -344,8 +344,11 @@ def test_detect_ambiguities_and_conflicts_returns_traced_findings() -> None:
     )
     prepared = prepare_formalization_inputs(spec)
     constraint = _sample_constraint()
+    prompts_seen: list[str] = []
 
-    def handler(_: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        prompts_seen.append(body["messages"][1]["content"])
         payload = {
             "ambiguities": [
                 {
@@ -378,6 +381,10 @@ def test_detect_ambiguities_and_conflicts_returns_traced_findings() -> None:
     with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
         analysis = detect_ambiguities_and_conflicts(prepared, [constraint], client)
+
+    assert "Never share customer emails" in prompts_seen[0]
+    assert "Share relevant contact details when helpful." in prompts_seen[0]
+    assert "severity=CRITICAL" in prompts_seen[0]
 
     assert len(analysis.ambiguities) == 1
     assert analysis.ambiguities[0].is_critical is True
@@ -413,3 +420,24 @@ def test_detect_ambiguities_and_conflicts_rejects_unknown_references() -> None:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
         with pytest.raises(IntegrationError, match="unknown boundary_id"):
             detect_ambiguities_and_conflicts(prepared, [], client)
+
+    def mismatch_ref_handler(_: httpx.Request) -> httpx.Response:
+        payload = {
+            "ambiguities": [
+                {
+                    "description": "Unclear rule.",
+                    "clarification_question": "Which rule?",
+                    "is_critical": False,
+                    "boundary_ids": ["wf:wf_support:should_do:1"],
+                    "constraint_ids": ["c_1"],
+                }
+            ],
+            "assumptions": [],
+            "conflicts": [],
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(mismatch_ref_handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(IntegrationError, match="is not cited"):
+            detect_ambiguities_and_conflicts(prepared, [_sample_constraint()], client)

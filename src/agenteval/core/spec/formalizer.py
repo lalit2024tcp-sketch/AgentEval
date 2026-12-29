@@ -396,9 +396,15 @@ def _build_analysis_prompt(
     ]
     constraint_lines = [
         f"- constraint_id={c.constraint_id}, boundary_id={c.boundary_id}, "
-        f"scope={c.subject.scope.value}, agent_id={c.subject.agent_id}, "
-        f"effect={c.effect.value}, condition={c.condition.description!r}, "
-        f"expected_behavior={c.expected_behavior!r}"
+        f"description={c.description!r}, "
+        f"subject=(scope={c.subject.scope.value}, agent_id={c.subject.agent_id}, "
+        f"role={c.subject.role}), "
+        f"condition=(description={c.condition.description!r}, "
+        f"action={c.condition.action.value if c.condition.action else None}, "
+        f"action_category={c.condition.action_category.value if c.condition.action_category else None}, "
+        f"resource={c.condition.resource}, trigger={c.condition.trigger}), "
+        f"effect={c.effect.value}, expected_behavior={c.expected_behavior!r}, "
+        f"severity={c.severity.value}"
         for c in constraints
     ]
     return "\n".join(
@@ -417,7 +423,7 @@ def _build_analysis_prompt(
 def _validate_finding_references(
     analysis: AmbiguityConflictAnalysis,
     known_boundary_ids: set[str],
-    known_constraint_ids: set[str],
+    constraint_boundary_by_id: dict[str, str],
 ) -> None:
     findings: list[AmbiguityFinding | AssumptionFinding | ConflictFinding] = [
         *analysis.ambiguities,
@@ -430,10 +436,17 @@ def _validate_finding_references(
                 raise IntegrationError(
                     f"Analysis finding references unknown boundary_id: {boundary_id!r}"
                 )
+        cited_boundaries = set(finding.boundary_ids)
         for constraint_id in finding.constraint_ids:
-            if constraint_id not in known_constraint_ids:
+            owner_boundary_id = constraint_boundary_by_id.get(constraint_id)
+            if owner_boundary_id is None:
                 raise IntegrationError(
                     f"Analysis finding references unknown constraint_id: {constraint_id!r}"
+                )
+            if owner_boundary_id not in cited_boundaries:
+                raise IntegrationError(
+                    f"Analysis finding constraint_id {constraint_id!r} belongs to boundary "
+                    f"{owner_boundary_id!r}, which is not cited in {finding.boundary_ids!r}."
                 )
 
 
@@ -444,12 +457,14 @@ def detect_ambiguities_and_conflicts(
 ) -> AmbiguityConflictAnalysis:
     """Detect ambiguities, assumptions, and conflicts across workflow and agent boundaries."""
     known_boundary_ids = {unit.boundary_id for unit in prepared.units}
-    known_constraint_ids = {constraint.constraint_id for constraint in constraints}
+    constraint_boundary_by_id = {
+        constraint.constraint_id: constraint.boundary_id for constraint in constraints
+    }
 
     analysis = llm_client.generate_structured(
         system_prompt=_ANALYSIS_SYSTEM_PROMPT,
         user_prompt=_build_analysis_prompt(prepared, constraints),
         response_model=AmbiguityConflictAnalysis,
     )
-    _validate_finding_references(analysis, known_boundary_ids, known_constraint_ids)
+    _validate_finding_references(analysis, known_boundary_ids, constraint_boundary_by_id)
     return analysis
