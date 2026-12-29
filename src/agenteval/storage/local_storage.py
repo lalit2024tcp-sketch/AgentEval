@@ -7,12 +7,20 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 
 from agenteval.core.config.schemas import AgentEvalConfig
 from agenteval.core.exceptions import SpecificationError, StorageError
-from agenteval.core.spec.schemas import FormalizationResult, WorkflowSpecification
+from agenteval.core.scenarios.schemas import Scenario
+from agenteval.core.scenarios.validator import validate_scenario, validate_scenario_coverage
+from agenteval.core.spec.schemas import (
+    AtomicConstraint,
+    EvaluationRubric,
+    FormalizationResult,
+    WorkflowSpecification,
+)
 from agenteval.core.spec.validator import validate_formalization, validate_specification
 from agenteval.storage.file_manager import atomic_write_text, read_text
 
 _VERSION_RE = re.compile(r"^v([1-9]\d*)$")
 _FORMALIZATION_LIST_ADAPTER = TypeAdapter(list[FormalizationResult])
+_SCENARIO_LIST_ADAPTER = TypeAdapter(list[Scenario])
 
 
 class _StrictStorageModel(BaseModel):
@@ -269,3 +277,120 @@ class LocalStorage:
         if manifest.active_version is None:
             raise StorageError("No active approved baseline in manifest.")
         return self._load_and_validate_version_files(manifest.active_version)
+
+
+def _index_constraints_and_rubrics(
+    specification: WorkflowSpecification,
+    formalization: Sequence[FormalizationResult],
+) -> tuple[dict[str, AtomicConstraint], dict[str, EvaluationRubric]]:
+    constraints: dict[str, AtomicConstraint] = {}
+    rubrics: dict[str, EvaluationRubric] = {}
+    for agent in specification.agents:
+        for boundary in agent.boundaries:
+            for c in boundary.constraints:
+                constraints[c.constraint_id] = c
+            for r in boundary.rubrics:
+                rubrics[r.rubric_id] = r
+    for res in formalization:
+        for c in res.atomic_constraints:
+            constraints[c.constraint_id] = c
+        for r in res.evaluation_rubrics:
+            rubrics[r.rubric_id] = r
+    return constraints, rubrics
+
+
+def save_approved_scenarios(
+    storage: LocalStorage,
+    version_id: str,
+    scenarios: Sequence[Scenario],
+) -> list[Scenario]:
+    """Persist valid, explicitly approved scenarios for an existing baseline version."""
+    baseline = storage.load_version(version_id)
+    target_path = storage.versions_dir / version_id / "scenarios.json"
+    if target_path.exists():
+        raise StorageError(f"Scenarios already exist for immutable version {version_id!r}.")
+    if not scenarios:
+        raise StorageError("Cannot persist an empty scenario list.")
+
+    for sc in scenarios:
+        if not sc.approved:
+            raise StorageError(f"Cannot persist unapproved scenario {sc.scenario_id!r}.")
+        if sc.specification_version != version_id:
+            raise StorageError(
+                f"Scenario {sc.scenario_id!r} specification_version "
+                f"{sc.specification_version!r} does not match {version_id!r}."
+            )
+
+    summary = validate_scenario_coverage(scenarios, baseline.specification, baseline.formalization)
+    if summary.invalid_scenarios > 0:
+        raise StorageError(
+            f"Cannot persist invalid scenarios for version {version_id!r}: "
+            f"{[r.scenario_id for r in summary.results if not r.is_valid]!r}"
+        )
+
+    validated = list(scenarios)
+    atomic_write_text(
+        target_path,
+        _SCENARIO_LIST_ADAPTER.dump_json(validated, indent=2).decode("utf-8"),
+    )
+    return validated
+
+
+def load_approved_scenarios(storage: LocalStorage, version_id: str) -> list[Scenario]:
+    """Load and validate approved scenarios persisted for a baseline version."""
+    baseline = storage.load_version(version_id)
+    target_path = storage.versions_dir / version_id / "scenarios.json"
+    try:
+        scenarios = _SCENARIO_LIST_ADAPTER.validate_json(read_text(target_path))
+    except ValidationError as exc:
+        raise StorageError(f"Invalid persisted scenarios for version {version_id!r}: {exc}") from exc
+
+    for sc in scenarios:
+        if not sc.approved or sc.specification_version != version_id:
+            raise StorageError(
+                f"Persisted scenario {sc.scenario_id!r} is unapproved or version-mismatched."
+            )
+
+    summary = validate_scenario_coverage(scenarios, baseline.specification, baseline.formalization)
+    if summary.invalid_scenarios > 0:
+        raise StorageError(f"Persisted scenarios for version {version_id!r} failed validation.")
+    return scenarios
+
+
+def select_reusable_scenarios(
+    storage: LocalStorage,
+    previous_version_id: str,
+    new_specification: WorkflowSpecification,
+    new_formalization: Sequence[FormalizationResult],
+) -> list[Scenario]:
+    """Return prior scenarios whose referenced constraints/rubrics are unchanged and valid."""
+    prev_baseline = storage.load_version(previous_version_id)
+    prev_scenarios = load_approved_scenarios(storage, previous_version_id)
+
+    old_constraints, old_rubrics = _index_constraints_and_rubrics(
+        prev_baseline.specification, prev_baseline.formalization
+    )
+    new_constraints, new_rubrics = _index_constraints_and_rubrics(
+        new_specification, new_formalization
+    )
+
+    reusable: list[Scenario] = []
+    for sc in prev_scenarios:
+        if any(
+            cid not in new_constraints or new_constraints[cid] != old_constraints.get(cid)
+            for cid in sc.constraint_ids
+        ):
+            continue
+        if any(
+            rid not in new_rubrics or new_rubrics[rid] != old_rubrics.get(rid)
+            for rid in sc.rubric_ids
+        ):
+            continue
+        candidate = sc.model_copy(
+            deep=True,
+            update={"specification_version": new_specification.version, "approved": False},
+        )
+        if validate_scenario(candidate, new_specification, new_formalization).is_valid:
+            reusable.append(candidate)
+
+    return reusable
