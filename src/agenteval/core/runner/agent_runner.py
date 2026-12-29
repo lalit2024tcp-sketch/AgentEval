@@ -28,7 +28,11 @@ def run_agent(
     allow_side_effects: bool = False,
     workflow: Pregel[Any, Any, Any, Any] | None = None,
 ) -> ExecutionResult:
-    """Execute a single targeted logical agent in isolation via the LangGraph adapter."""
+    """Execute a single targeted logical agent in isolation via the LangGraph adapter.
+
+    Pre-execution validation failures (e.g. unconfigured ``target_agent_id``)
+    produce no lifecycle events because execution never started.
+    """
     request = prepare_execution_request(
         scenario=scenario,
         evaluation_id=evaluation_id,

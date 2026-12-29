@@ -34,7 +34,12 @@ def execute_with_soft_timeout(
     agent_id: str | None = None,
     timeout_label: str = "Workflow",
 ) -> ExecutionResult:
-    """Run ``fn()`` with optional soft-timeout and bounded background capacity."""
+    """Run ``fn()`` with optional soft-timeout and bounded background capacity.
+
+    On soft timeout, records a ``TERMINATION`` event representing the end of the
+    runner's wait (not guaranteed termination of the underlying workflow) with
+    ``background_may_still_be_running=True``.
+    """
     collector = TraceCollector(
         execution_id=execution_id,
         scenario_id=scenario_id,

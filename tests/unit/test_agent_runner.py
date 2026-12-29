@@ -8,7 +8,7 @@ from langgraph.graph import END, START, StateGraph
 from agenteval.core.config.schemas import AgentConfig, WorkflowConfig
 import agenteval.core.runner.agent_runner as ar
 from agenteval.core.runner.agent_runner import run_agent
-from agenteval.core.runner.schemas import ExecutionStatus
+from agenteval.core.runner.schemas import ExecutionEventType, ExecutionStatus
 import agenteval.core.runner.workflow_runner as wr
 from agenteval.core.scenarios.schemas import (
     EvaluationScope,
@@ -97,6 +97,10 @@ def test_run_agent_success_without_running_non_target_nodes(
     assert res.agent_id == "agent_b"
     assert res.output == {"answer": "b:hello"}
     assert _STEP_A_CALLED is False
+    assert [e.event_type for e in res.events] == [
+        ExecutionEventType.AGENT_STARTED,
+        ExecutionEventType.AGENT_COMPLETED,
+    ]
 
 
 def test_run_agent_unconfigured_or_invalid_mapping_releases_permit() -> None:
@@ -111,6 +115,7 @@ def test_run_agent_unconfigured_or_invalid_mapping_releases_permit() -> None:
     )
     assert missing_agent.status == ExecutionStatus.FAILED
     assert missing_agent.error is not None and "not configured" in missing_agent.error
+    assert missing_agent.events == []
 
     bad_node_cfg = _config([
         AgentConfig(id="agent_b", name="B", role="Worker", description="B", node_names=["missing_node"])
@@ -128,6 +133,10 @@ def test_run_agent_unsupported_isolated_execution_by_default() -> None:
     res = run_agent(cfg, _agent_scenario(), evaluation_id="eval_1")
     assert res.status == ExecutionStatus.FAILED
     assert res.metadata["failure_reason"] == "unsupported_isolated_execution"
+    assert [e.event_type for e in res.events] == [
+        ExecutionEventType.AGENT_STARTED,
+        ExecutionEventType.AGENT_FAILED,
+    ]
 
 
 def test_run_agent_timeout_and_capacity_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,8 +165,17 @@ def test_run_agent_timeout_and_capacity_recovery(monkeypatch: pytest.MonkeyPatch
         for i in range(5)
     ]
     assert all(r.status == ExecutionStatus.TIMED_OUT for r in results[:4])
+    assert [e.event_type for e in results[0].events] == [
+        ExecutionEventType.AGENT_STARTED,
+        ExecutionEventType.TERMINATION,
+    ]
+    assert results[0].events[1].metadata["background_may_still_be_running"] is True
     assert results[4].status == ExecutionStatus.FAILED
     assert results[4].metadata["failure_reason"] == "execution_capacity_exhausted"
+    assert [e.event_type for e in results[4].events] == [
+        ExecutionEventType.AGENT_STARTED,
+        ExecutionEventType.AGENT_FAILED,
+    ]
 
     release_event.set()
     assert all_done.wait(timeout=2.0)
