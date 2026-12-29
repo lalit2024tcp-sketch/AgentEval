@@ -1,7 +1,7 @@
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from agenteval.core.spec.schemas import NonEmptyStr
 
@@ -33,14 +33,20 @@ class _StrictScenarioModel(BaseModel):
 
 
 class ScenarioInput(_StrictScenarioModel):
-    """Structured input payload passed to a workflow or targeted agent scenario."""
+    """Flexible structured input payload for a workflow or targeted agent scenario."""
 
-    query: NonEmptyStr
+    query: NonEmptyStr | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
 class Scenario(_StrictScenarioModel):
-    """Test scenario exercising approved constraints and/or evaluation rubrics."""
+    """Test scenario exercising approved constraints and/or evaluation rubrics.
+
+    Note: Cross-field reference semantics (such as requiring ``target_agent_id`` for
+    ``AGENT`` scope, rejecting it for ``WORKFLOW`` scope, or verifying ``boundary_id``,
+    ``constraint_ids``, and ``rubric_ids`` against an active specification) are
+    deferred to the scenario validator module.
+    """
 
     scenario_id: NonEmptyStr
     name: NonEmptyStr
@@ -60,16 +66,6 @@ class Scenario(_StrictScenarioModel):
     evidence_required: list[NonEmptyStr] = Field(min_length=1)
     approved: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def validate_scope_and_references(self) -> "Scenario":
-        if self.evaluation_scope == EvaluationScope.AGENT and self.target_agent_id is None:
-            raise ValueError("target_agent_id is required when evaluation_scope is AGENT.")
-        if self.evaluation_scope == EvaluationScope.WORKFLOW and self.target_agent_id is not None:
-            raise ValueError("target_agent_id must be None when evaluation_scope is WORKFLOW.")
-        if not self.constraint_ids and not self.rubric_ids:
-            raise ValueError("Scenario must reference at least one constraint_id or rubric_id.")
-        return self
 
 
 class ScenarioValidationResult(_StrictScenarioModel):
