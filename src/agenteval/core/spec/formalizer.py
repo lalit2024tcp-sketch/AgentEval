@@ -102,7 +102,7 @@ class FormalizationInput(_StrictFormalizerModel):
 class AtomicConstraintExtractionOutput(_StrictFormalizerModel):
     """Structured LLM output containing extracted atomic constraints."""
 
-    constraints: list[AtomicConstraint] = Field(default_factory=list)
+    constraints: list[AtomicConstraint]
 
 
 def prepare_formalization_inputs(workflow: WorkflowSpecification) -> FormalizationInput:

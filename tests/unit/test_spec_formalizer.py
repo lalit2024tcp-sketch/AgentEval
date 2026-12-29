@@ -5,7 +5,7 @@ import pytest
 from pydantic import SecretStr
 
 from agenteval.core.config.settings import Settings
-from agenteval.core.exceptions import SpecificationError
+from agenteval.core.exceptions import IntegrationError, SpecificationError
 from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.spec.formalizer import (
     ACTION_VOCABULARY,
@@ -196,3 +196,51 @@ def test_extract_atomic_constraints_rejects_mismatched_ownership() -> None:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
         with pytest.raises(SpecificationError, match="does not match 'researcher'"):
             extract_atomic_constraints(prepared, client)
+
+
+def test_extract_atomic_constraints_rejects_missing_constraints_key() -> None:
+    spec = _workflow_spec(should_do=["Cite sources"], should_not_do=[])
+    prepared = prepare_formalization_inputs(spec)
+
+    def missing_key_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(missing_key_handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(IntegrationError, match="Invalid structured response"):
+            extract_atomic_constraints(prepared, client)
+
+
+def test_extract_atomic_constraints_workflow_level() -> None:
+    spec = _workflow_spec(should_do=[], should_not_do=["Expose PII"])
+    prepared = prepare_formalization_inputs(spec)
+
+    def wf_handler(_: httpx.Request) -> httpx.Response:
+        payload = {
+            "constraints": [
+                {
+                    "constraint_id": "c_wf_1",
+                    "boundary_id": "wf:wf_support:should_not_do:1",
+                    "description": "Workflow must never expose PII.",
+                    "subject": {"scope": "WORKFLOW"},
+                    "condition": {"description": "In any response"},
+                    "effect": "DENY",
+                    "expected_behavior": "Redact or omit PII.",
+                    "severity": "CRITICAL",
+                    "evaluation_method": "DETERMINISTIC",
+                    "evidence_required": ["agent_output"],
+                }
+            ]
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(wf_handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        constraints = extract_atomic_constraints(prepared, client)
+
+    assert len(constraints) == 1
+    assert constraints[0].boundary_id == "wf:wf_support:should_not_do:1"
+    assert constraints[0].subject.scope == BoundaryScope.WORKFLOW
+    assert constraints[0].subject.agent_id is None
