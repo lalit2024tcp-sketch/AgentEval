@@ -263,15 +263,25 @@ def test_save_load_and_reuse_approved_scenarios_across_versions(tmp_path: Path) 
     with pytest.raises(StorageError, match="already exist"):
         save_approved_scenarios(storage, "v1", [sc])
 
-    # Unchanged dependency -> reusable for v2; changed dependency -> not reusable
-    v2 = storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
-    reusable = select_reusable_scenarios(storage, "v1", v2.specification, v2.formalization)
+    # Unchanged dependencies -> reusable for v2 (unapproved candidate)
+    storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+    reusable = select_reusable_scenarios(storage, "v1", "v2")
     assert len(reusable) == 1
     assert reusable[0].specification_version == "v2"
     assert reusable[0].approved is False
 
+    # Changed boundary description -> not reusable for v3
+    changed_spec = _sample_spec()
+    changed_spec.agents[0].boundaries[0] = changed_spec.agents[0].boundaries[0].model_copy(
+        update={"description": "Updated boundary description."}
+    )
+    storage.save_approved_baseline(_sample_config(), changed_spec, _sample_formalization())
+    assert select_reusable_scenarios(storage, "v1", "v3") == []
+
+    # Changed constraint -> not reusable for v4
     changed_c = _sample_formalization()[0].atomic_constraints[0].model_copy(
         update={"description": "Changed rule."}
     )
     changed_form = [_sample_formalization()[0].model_copy(update={"atomic_constraints": [changed_c]})]
-    assert select_reusable_scenarios(storage, "v1", v2.specification, changed_form) == []
+    storage.save_approved_baseline(_sample_config(), _sample_spec(), changed_form)
+    assert select_reusable_scenarios(storage, "v1", "v4") == []

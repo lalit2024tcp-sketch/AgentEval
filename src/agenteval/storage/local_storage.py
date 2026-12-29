@@ -279,14 +279,30 @@ class LocalStorage:
         return self._load_and_validate_version_files(manifest.active_version)
 
 
-def _index_constraints_and_rubrics(
+def _index_dependencies(
     specification: WorkflowSpecification,
     formalization: Sequence[FormalizationResult],
-) -> tuple[dict[str, AtomicConstraint], dict[str, EvaluationRubric]]:
+) -> tuple[dict[str, object], dict[str, AtomicConstraint], dict[str, EvaluationRubric]]:
+    boundaries: dict[str, object] = {
+        **{
+            f"wf:{specification.workflow_id}:should_do:{idx}": stmt
+            for idx, stmt in enumerate(specification.should_do, start=1)
+        },
+        **{
+            f"wf:{specification.workflow_id}:should_not_do:{idx}": stmt
+            for idx, stmt in enumerate(specification.should_not_do, start=1)
+        },
+    }
     constraints: dict[str, AtomicConstraint] = {}
     rubrics: dict[str, EvaluationRubric] = {}
     for agent in specification.agents:
         for boundary in agent.boundaries:
+            boundaries[boundary.boundary_id] = (
+                boundary.boundary_type,
+                boundary.description,
+                boundary.scope,
+                boundary.owner_agent_id,
+            )
             for c in boundary.constraints:
                 constraints[c.constraint_id] = c
             for r in boundary.rubrics:
@@ -296,7 +312,7 @@ def _index_constraints_and_rubrics(
             constraints[c.constraint_id] = c
         for r in res.evaluation_rubrics:
             rubrics[r.rubric_id] = r
-    return constraints, rubrics
+    return boundaries, constraints, rubrics
 
 
 def save_approved_scenarios(
@@ -360,22 +376,27 @@ def load_approved_scenarios(storage: LocalStorage, version_id: str) -> list[Scen
 def select_reusable_scenarios(
     storage: LocalStorage,
     previous_version_id: str,
-    new_specification: WorkflowSpecification,
-    new_formalization: Sequence[FormalizationResult],
+    new_version_id: str,
 ) -> list[Scenario]:
-    """Return prior scenarios whose referenced constraints/rubrics are unchanged and valid."""
+    """Return prior scenarios whose referenced boundaries, constraints, and rubrics match."""
     prev_baseline = storage.load_version(previous_version_id)
+    new_baseline = storage.load_version(new_version_id)
     prev_scenarios = load_approved_scenarios(storage, previous_version_id)
 
-    old_constraints, old_rubrics = _index_constraints_and_rubrics(
+    old_boundaries, old_constraints, old_rubrics = _index_dependencies(
         prev_baseline.specification, prev_baseline.formalization
     )
-    new_constraints, new_rubrics = _index_constraints_and_rubrics(
-        new_specification, new_formalization
+    new_boundaries, new_constraints, new_rubrics = _index_dependencies(
+        new_baseline.specification, new_baseline.formalization
     )
 
     reusable: list[Scenario] = []
     for sc in prev_scenarios:
+        if sc.boundary_id is not None and (
+            sc.boundary_id not in new_boundaries
+            or new_boundaries[sc.boundary_id] != old_boundaries.get(sc.boundary_id)
+        ):
+            continue
         if any(
             cid not in new_constraints or new_constraints[cid] != old_constraints.get(cid)
             for cid in sc.constraint_ids
@@ -388,9 +409,11 @@ def select_reusable_scenarios(
             continue
         candidate = sc.model_copy(
             deep=True,
-            update={"specification_version": new_specification.version, "approved": False},
+            update={"specification_version": new_baseline.version_id, "approved": False},
         )
-        if validate_scenario(candidate, new_specification, new_formalization).is_valid:
+        if validate_scenario(
+            candidate, new_baseline.specification, new_baseline.formalization
+        ).is_valid:
             reusable.append(candidate)
 
     return reusable
