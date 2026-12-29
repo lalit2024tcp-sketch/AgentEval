@@ -19,14 +19,16 @@ def test_evidence_schema_and_validation() -> None:
         evidence_id="ev_1",
         execution_id="exec_1",
         scenario_id="sc_1",
+        repetition_number=2,
         event_id="evt_1",
         agent_id="researcher",
         evidence_type=EvidenceType.TOOL_CALL,
         description="Called search_api",
-        content={"tool": "search_api"},
+        content=["item1", {"k": 1}],
         source="trace_collector",
         timestamp=NOW,
     )
+    assert ev.repetition_number == 2
     assert Evidence.model_validate_json(ev.model_dump_json()) == ev
 
     with pytest.raises(ValidationError):
@@ -93,3 +95,20 @@ def test_observability_schemas_and_validation() -> None:
             observed_operations=3,
             generated_at=NOW,
         )
+
+    with pytest.raises(ValidationError):
+        ObservabilityReport(
+            report_id="obs_1",
+            evaluation_id="eval_1",
+            overall_status=ObservabilityStatus.FULL,
+            total_expected_operations=2,
+            observed_operations=1,
+            unobserved_operations=1,
+            generated_at=NOW,
+        )
+
+    with pytest.raises(ValidationError):
+        RedactionConfig(redact_fields=["api_key", "api_key"])
+
+    with pytest.raises(ValidationError):
+        RedactionConfig(redact_patterns=["[unclosed"])

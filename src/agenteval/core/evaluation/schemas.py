@@ -31,11 +31,12 @@ class Evidence(_StrictEvaluationModel):
     evidence_id: NonEmptyStr
     execution_id: NonEmptyStr
     scenario_id: NonEmptyStr
+    repetition_number: int = Field(default=1, ge=1)
     event_id: NonEmptyStr | None = None
     agent_id: NonEmptyStr | None = None
     evidence_type: EvidenceType
     description: NonEmptyStr
-    content: dict[str, Any] | str | None = None
+    content: dict[str, Any] | list[Any] | str | int | float | bool | None = None
     source: NonEmptyStr
     timestamp: datetime
 

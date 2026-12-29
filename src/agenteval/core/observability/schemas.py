@@ -1,5 +1,6 @@
 from datetime import datetime
 from enum import StrEnum
+import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -28,6 +29,23 @@ class RedactionConfig(_StrictObservabilityModel):
     store_retrieved_content: bool = False
     redaction_placeholder: NonEmptyStr = "[REDACTED]"
 
+    @field_validator("redact_patterns", "redact_fields")
+    @classmethod
+    def _validate_unique_entries(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("Duplicate entries are not allowed.")
+        return value
+
+    @field_validator("redact_patterns")
+    @classmethod
+    def _validate_regex_patterns(cls, value: list[str]) -> list[str]:
+        for pattern in value:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"Invalid regex pattern '{pattern}': {exc}") from exc
+        return value
+
 
 class ObservabilityReport(_StrictObservabilityModel):
     """Summary of what was observable and what limitations apply."""
@@ -52,7 +70,7 @@ class ObservabilityReport(_StrictObservabilityModel):
         return _require_utc_datetime(value)
 
     @model_validator(mode="after")
-    def _validate_counts(self) -> "ObservabilityReport":
+    def _validate_counts_and_status(self) -> "ObservabilityReport":
         if self.total_expected_operations is not None:
             total = (
                 self.observed_operations
@@ -61,6 +79,16 @@ class ObservabilityReport(_StrictObservabilityModel):
             )
             if total > self.total_expected_operations:
                 raise ValueError("Operation counts cannot exceed total_expected_operations.")
+            if self.total_expected_operations == 0 and self.coverage_percentage is not None:
+                raise ValueError("coverage_percentage cannot be set when total_expected_operations is 0.")
         elif self.coverage_percentage is not None:
             raise ValueError("coverage_percentage requires total_expected_operations.")
+
+        if self.overall_status == ObservabilityStatus.FULL and (
+            self.unobserved_operations > 0
+            or self.partially_observed_operations > 0
+            or self.uninstrumented_agents
+            or self.unobserved_paths
+        ):
+            raise ValueError("FULL observability cannot have unobserved or partially observed items.")
         return self
