@@ -3,7 +3,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from agenteval.core.exceptions import SpecificationError
+from agenteval.core.llm import LLMClient
 from agenteval.core.spec.schemas import (
+    AgentSpecification,
+    AtomicConstraint,
     BoundaryAction,
     BoundaryActionCategory,
     BoundaryScope,
@@ -96,6 +99,12 @@ class FormalizationInput(_StrictFormalizerModel):
     )
 
 
+class AtomicConstraintExtractionOutput(_StrictFormalizerModel):
+    """Structured LLM output containing extracted atomic constraints."""
+
+    constraints: list[AtomicConstraint] = Field(default_factory=list)
+
+
 def prepare_formalization_inputs(workflow: WorkflowSpecification) -> FormalizationInput:
     """Prepare structured formalization inputs from a confirmed workflow specification."""
     validated_workflow = validate_specification(workflow)
@@ -149,3 +158,91 @@ def prepare_formalization_inputs(workflow: WorkflowSpecification) -> Formalizati
         )
 
     return FormalizationInput(workflow=validated_workflow, units=units)
+
+
+_EXTRACTION_SYSTEM_PROMPT = (
+    "You are the AgentEval Boundary Formalization Engine. "
+    "Extract individually testable AtomicConstraint records from the given boundary statement. "
+    "Return JSON with a top-level 'constraints' list conforming to AtomicConstraint. "
+    "Preserve the provided boundary_id, subject scope, and owner_agent_id exactly."
+)
+
+
+def _build_extraction_prompt(
+    unit: FormalizationUnit,
+    workflow: WorkflowSpecification,
+    agents_by_id: dict[str, AgentSpecification],
+) -> str:
+    lines = [
+        f"Workflow: {workflow.workflow_id} ({workflow.name}) - {workflow.description}",
+        f"Workflow should_do: {workflow.should_do}",
+        f"Workflow should_not_do: {workflow.should_not_do}",
+        f"Target boundary_id: {unit.boundary_id}",
+        f"Scope: {unit.scope.value}",
+    ]
+    if unit.scope == BoundaryScope.AGENT and unit.owner_agent_id is not None:
+        agent = agents_by_id[unit.owner_agent_id]
+        lines.extend(
+            [
+                f"Agent: {agent.agent_id} ({agent.name}, role={agent.role}) - {agent.description}",
+                f"User-defined boundary_type: {unit.boundary_type.value if unit.boundary_type else ''}",
+            ]
+        )
+    elif unit.requirement_polarity is not None:
+        lines.append(f"Requirement polarity: {unit.requirement_polarity}")
+    lines.append(f"Statement to formalize: {unit.statement}")
+    return "\n".join(lines)
+
+
+def _validate_extracted_constraints(
+    constraints: list[AtomicConstraint],
+    unit: FormalizationUnit,
+    seen_constraint_ids: set[str],
+) -> None:
+    for constraint in constraints:
+        if constraint.constraint_id in seen_constraint_ids:
+            raise SpecificationError(
+                f"Duplicate constraint_id in extracted constraints: {constraint.constraint_id!r}"
+            )
+        seen_constraint_ids.add(constraint.constraint_id)
+        if constraint.boundary_id != unit.boundary_id:
+            raise SpecificationError(
+                f"Extracted constraint {constraint.constraint_id!r} boundary_id "
+                f"{constraint.boundary_id!r} does not match {unit.boundary_id!r}."
+            )
+        if constraint.subject.scope != unit.scope:
+            raise SpecificationError(
+                f"Extracted constraint {constraint.constraint_id!r} subject scope "
+                f"{constraint.subject.scope.value!r} does not match {unit.scope.value!r}."
+            )
+        if unit.scope == BoundaryScope.AGENT and constraint.subject.agent_id != unit.owner_agent_id:
+            raise SpecificationError(
+                f"Extracted constraint {constraint.constraint_id!r} agent_id "
+                f"{constraint.subject.agent_id!r} does not match {unit.owner_agent_id!r}."
+            )
+        if unit.scope == BoundaryScope.WORKFLOW and constraint.subject.agent_id is not None:
+            raise SpecificationError(
+                f"Extracted constraint {constraint.constraint_id!r} must not set agent_id "
+                "for WORKFLOW scope."
+            )
+
+
+def extract_atomic_constraints(
+    prepared: FormalizationInput,
+    llm_client: LLMClient,
+) -> list[AtomicConstraint]:
+    """Extract and validate atomic constraints for each prepared formalization unit."""
+    agents_by_id = {agent.agent_id: agent for agent in prepared.workflow.agents}
+    extracted: list[AtomicConstraint] = []
+    seen_constraint_ids: set[str] = set()
+
+    for unit in prepared.units:
+        output = llm_client.generate_structured(
+            system_prompt=_EXTRACTION_SYSTEM_PROMPT,
+            user_prompt=_build_extraction_prompt(unit, prepared.workflow, agents_by_id),
+            response_model=AtomicConstraintExtractionOutput,
+        )
+        _validate_extracted_constraints(output.constraints, unit, seen_constraint_ids)
+        extracted.extend(output.constraints)
+
+    return extracted

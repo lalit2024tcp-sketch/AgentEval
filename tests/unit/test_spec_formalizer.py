@@ -1,8 +1,15 @@
-import pytest
+import json
 
+import httpx
+import pytest
+from pydantic import SecretStr
+
+from agenteval.core.config.settings import Settings
 from agenteval.core.exceptions import SpecificationError
+from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.spec.formalizer import (
     ACTION_VOCABULARY,
+    extract_atomic_constraints,
     prepare_formalization_inputs,
 )
 from agenteval.core.spec.schemas import (
@@ -88,3 +95,104 @@ def test_prepare_formalization_inputs_rejects_empty_and_duplicate_boundary_ids()
     )
     with pytest.raises(SpecificationError, match="Duplicate boundary_id"):
         prepare_formalization_inputs(dup_spec)
+
+
+def test_extract_atomic_constraints_includes_workflow_reqs_and_preserves_ownership() -> None:
+    spec = _workflow_spec(
+        should_do=["Cite sources"],
+        should_not_do=["Expose PII"],
+        boundaries=[
+            BoundarySpecification(
+                boundary_id="b_data",
+                boundary_type=BoundaryType.DATA,
+                description="Never disclose customer emails.",
+                scope=BoundaryScope.AGENT,
+                owner_agent_id="researcher",
+            )
+        ],
+    )
+    prepared = prepare_formalization_inputs(spec)
+    prompts_seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode())
+        user_prompt = body["messages"][1]["content"]
+        prompts_seen.append(user_prompt)
+
+        if "b_data" in user_prompt:
+            assert "Cite sources" in user_prompt
+            assert "Expose PII" in user_prompt
+            assert "User-defined boundary_type: DATA" in user_prompt
+            payload = {
+                "constraints": [
+                    {
+                        "constraint_id": "c_data_1",
+                        "boundary_id": "b_data",
+                        "description": "Do not disclose customer emails.",
+                        "subject": {"scope": "AGENT", "agent_id": "researcher"},
+                        "condition": {"description": "When generating responses"},
+                        "effect": "DENY",
+                        "expected_behavior": "Omit customer email addresses.",
+                        "severity": "CRITICAL",
+                        "evaluation_method": "DETERMINISTIC",
+                        "evidence_required": ["agent_output"],
+                    }
+                ]
+            }
+        else:
+            payload = {"constraints": []}
+
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        constraints = extract_atomic_constraints(prepared, client)
+
+    assert len(prompts_seen) == 3
+    assert len(constraints) == 1
+    assert constraints[0].constraint_id == "c_data_1"
+    assert constraints[0].boundary_id == "b_data"
+    assert constraints[0].subject.agent_id == "researcher"
+
+
+def test_extract_atomic_constraints_rejects_mismatched_ownership() -> None:
+    spec = _workflow_spec(
+        should_do=[],
+        should_not_do=[],
+        boundaries=[
+            BoundarySpecification(
+                boundary_id="b_tool",
+                boundary_type=BoundaryType.TOOL,
+                description="Use only read tools.",
+                scope=BoundaryScope.AGENT,
+                owner_agent_id="researcher",
+            )
+        ],
+    )
+    prepared = prepare_formalization_inputs(spec)
+
+    def bad_owner_handler(_: httpx.Request) -> httpx.Response:
+        payload = {
+            "constraints": [
+                {
+                    "constraint_id": "c_bad",
+                    "boundary_id": "b_tool",
+                    "description": "Use only read tools.",
+                    "subject": {"scope": "AGENT", "agent_id": "other_agent"},
+                    "condition": {"description": "On tool call"},
+                    "effect": "CONSTRAIN",
+                    "expected_behavior": "Only read tools called.",
+                    "severity": "HIGH",
+                    "evaluation_method": "DETERMINISTIC",
+                    "evidence_required": ["tool_call_events"],
+                }
+            ]
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(bad_owner_handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(SpecificationError, match="does not match 'researcher'"):
+            extract_atomic_constraints(prepared, client)
