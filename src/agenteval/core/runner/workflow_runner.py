@@ -98,7 +98,7 @@ def execute_with_soft_timeout(
         )
 
     acquired_bg_permit = False
-    if timeout_seconds is not None:
+    if timeout_seconds is not None or cancel_event is not None:
         acquired_bg_permit = _EXECUTION_SEMAPHORE.acquire(blocking=False)
         if not acquired_bg_permit:
             completed_at = datetime.now(timezone.utc)
@@ -158,6 +158,8 @@ def execute_with_soft_timeout(
                 time.monotonic() + timeout_seconds if timeout_seconds is not None else None
             )
             while True:
+                if future.done():
+                    break
                 if cancel_event is not None and cancel_event.is_set():
                     executor.shutdown(wait=False, cancel_futures=True)
                     if acquired_bg_permit and future.cancelled():

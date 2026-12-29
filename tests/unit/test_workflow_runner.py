@@ -363,3 +363,83 @@ def test_run_workflow_in_progress_cancellation_and_value_error() -> None:
     assert ve_res.status == ExecutionStatus.FAILED
     assert ve_res.metadata["failure_reason"] == "workflow_error"
     assert ve_res.events[-1].metadata["failure_reason"] == "workflow_error"
+
+
+def test_cancellation_capacity_exhaustion_recovery_and_completion_precedence() -> None:
+    import agenteval.core.runner.workflow_runner as wr
+
+    release = threading.Event()
+    done_count = 0
+    done_lock = threading.Lock()
+    all_done = threading.Event()
+
+    class _BlockedWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            nonlocal done_count
+            try:
+                release.wait(timeout=2.0)
+                return {"answer": "done"}
+            finally:
+                with done_lock:
+                    done_count += 1
+                    if done_count == 4:
+                        all_done.set()
+
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    cancel_event = threading.Event()
+    cancel_event.set()
+    # Pre-set cancel_event returns before submitting, so test in-progress cancellation capacity:
+    started_count = 0
+    started_all = threading.Event()
+
+    class _StartedBlockedWorkflow(_BlockedWorkflow):
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            nonlocal started_count
+            with done_lock:
+                started_count += 1
+                if started_count == 4:
+                    started_all.set()
+            return super().invoke(state, config)
+
+    try:
+        results = []
+        for i in range(5):
+            ev = threading.Event()
+            threading.Timer(0.01, ev.set).start()
+            results.append(
+                run_workflow(
+                    cfg,
+                    _scenario(),
+                    evaluation_id="eval_1",
+                    repetition_number=i + 1,
+                    workflow=_StartedBlockedWorkflow(),  # type: ignore[arg-type]
+                    cancel_event=ev,
+                )
+            )
+        assert all(r.status == ExecutionStatus.CANCELLED for r in results[:4])
+        assert results[0].metadata["background_may_still_be_running"] is True
+        assert results[0].events[-1].metadata["background_may_still_be_running"] is True
+        assert results[4].status == ExecutionStatus.FAILED
+        assert results[4].metadata["failure_reason"] == "execution_capacity_exhausted"
+    finally:
+        release.set()
+        assert all_done.wait(timeout=2.0)
+        assert wr._EXECUTION_SEMAPHORE._value == wr._MAX_CONCURRENT_EXECUTIONS
+
+    # Completion takes precedence over cancellation arriving after completion
+    late_cancel = threading.Event()
+
+    class _QuickCancelAfterWorkflow:
+        def invoke(self, state: dict[str, Any], config: RunnableConfig | None = None) -> dict[str, Any]:
+            late_cancel.set()
+            return {"answer": "finished"}
+
+    completed = run_workflow(
+        cfg,
+        _scenario(),
+        evaluation_id="eval_1",
+        workflow=_QuickCancelAfterWorkflow(),  # type: ignore[arg-type]
+        cancel_event=late_cancel,
+    )
+    assert completed.status == ExecutionStatus.COMPLETED
+    assert completed.output == {"answer": "finished"}
