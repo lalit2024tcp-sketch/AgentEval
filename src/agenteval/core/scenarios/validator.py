@@ -9,6 +9,8 @@ import json
 from collections import Counter
 from collections.abc import Sequence
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from agenteval.core.exceptions import SpecificationError
 from agenteval.core.scenarios.schemas import (
     EvaluationScope,
@@ -417,3 +419,54 @@ def validate_scenarios(
         res.uncovered_rubric_ids = list(uncovered_rubrics)
 
     return results
+
+
+class ScenarioCoverageSummary(BaseModel):
+    """Collection-level quality and coverage summary for validated scenarios."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    total_scenarios: int = Field(ge=0)
+    valid_scenarios: int = Field(ge=0)
+    invalid_scenarios: int = Field(ge=0)
+    requires_review_count: int = Field(ge=0)
+    covered_constraint_ids: list[str] = Field(default_factory=list)
+    uncovered_constraint_ids: list[str] = Field(default_factory=list)
+    covered_rubric_ids: list[str] = Field(default_factory=list)
+    uncovered_rubric_ids: list[str] = Field(default_factory=list)
+    has_full_coverage: bool
+    results: list[ScenarioValidationResult] = Field(default_factory=list)
+
+
+def validate_scenario_coverage(
+    scenarios: Sequence[Scenario],
+    specification: WorkflowSpecification,
+    formalization: Sequence[FormalizationResult] | None = None,
+) -> ScenarioCoverageSummary:
+    """Validate a scenario suite and summarize quality and constraint/rubric coverage."""
+    _, _, constraints, rubrics = _collect_spec_references(specification, formalization)
+    results = validate_scenarios(scenarios, specification, formalization)
+
+    covered_constraints = sorted(
+        {cid for res in results if res.is_valid for cid in res.constraint_coverage}
+    )
+    covered_rubrics = sorted(
+        {rid for res in results if res.is_valid for rid in res.rubric_coverage}
+    )
+    uncovered_constraints = sorted(set(constraints) - set(covered_constraints))
+    uncovered_rubrics = sorted(set(rubrics) - set(covered_rubrics))
+    valid_count = sum(1 for res in results if res.is_valid)
+    review_count = sum(1 for res in results if res.requires_user_review)
+
+    return ScenarioCoverageSummary(
+        total_scenarios=len(results),
+        valid_scenarios=valid_count,
+        invalid_scenarios=len(results) - valid_count,
+        requires_review_count=review_count,
+        covered_constraint_ids=covered_constraints,
+        uncovered_constraint_ids=uncovered_constraints,
+        covered_rubric_ids=covered_rubrics,
+        uncovered_rubric_ids=uncovered_rubrics,
+        has_full_coverage=not uncovered_constraints and not uncovered_rubrics,
+        results=results,
+    )

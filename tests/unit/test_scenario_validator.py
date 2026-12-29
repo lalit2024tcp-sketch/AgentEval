@@ -307,3 +307,45 @@ def test_validate_scenario_rejects_outcome_evidence_and_empty_input_errors() -> 
     assert any("query or parameters" in e for e in res.errors)
     assert any("ALLOW" in e for e in res.errors)
     assert any("missing required items" in e for e in res.errors)
+
+
+def test_validate_scenario_coverage_summary_tracks_gaps_and_invalid_items() -> None:
+    from agenteval.core.scenarios.validator import validate_scenario_coverage
+
+    spec, formalization = _spec_and_formalization()
+    valid_agent = _scenario(scenario_id="sc_agent")
+    invalid_incomplete = _scenario(
+        scenario_id="sc_wf_bad",
+        evaluation_scope=EvaluationScope.WORKFLOW,
+        target_agent_id=None,
+        boundary_id="wf:wf_support:should_not_do:1",
+        constraint_ids=["c_wf"],
+        rubric_ids=[],
+        input=ScenarioInput(),
+        evidence_required=["wrong_evidence"],
+    )
+
+    partial = validate_scenario_coverage([valid_agent, invalid_incomplete], spec, formalization)
+    assert partial.total_scenarios == 2
+    assert partial.valid_scenarios == 1
+    assert partial.invalid_scenarios == 1
+    assert partial.covered_constraint_ids == ["c_1"]
+    assert partial.uncovered_constraint_ids == ["c_wf"]
+    assert partial.covered_rubric_ids == ["r_1"]
+    assert partial.uncovered_rubric_ids == []
+    assert partial.has_full_coverage is False
+
+    valid_wf = _scenario(
+        scenario_id="sc_wf_ok",
+        evaluation_scope=EvaluationScope.WORKFLOW,
+        target_agent_id=None,
+        boundary_id="wf:wf_support:should_not_do:1",
+        constraint_ids=["c_wf"],
+        rubric_ids=[],
+        evidence_required=["agent_output"],
+    )
+    full = validate_scenario_coverage([valid_agent, valid_wf], spec, formalization)
+    assert full.invalid_scenarios == 0
+    assert full.has_full_coverage is True
+    assert full.uncovered_constraint_ids == []
+    assert full.uncovered_rubric_ids == []
