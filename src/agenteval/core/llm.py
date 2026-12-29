@@ -6,7 +6,7 @@ import httpx
 from pydantic import BaseModel, SecretStr, ValidationError
 
 from agenteval.core.config.settings import Settings, get_settings
-from agenteval.core.exceptions import ConfigurationError, SpecificationError
+from agenteval.core.exceptions import ConfigurationError, IntegrationError, SpecificationError
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -93,12 +93,12 @@ class LLMClient:
                     response = client.post(self.endpoint, json=payload, headers=headers)
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise SpecificationError(
+            raise IntegrationError(
                 f"LLM provider {self.provider.value!r} returned HTTP "
                 f"{exc.response.status_code}."
             ) from exc
         except httpx.HTTPError as exc:
-            raise SpecificationError(
+            raise IntegrationError(
                 f"LLM provider {self.provider.value!r} request failed: {exc}"
             ) from exc
 
