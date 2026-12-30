@@ -1,7 +1,7 @@
 from pathlib import PurePosixPath
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from agenteval.core.scenarios.schemas import (
     EvaluationScope,
@@ -15,10 +15,22 @@ from agenteval.storage.contracts import (
     MANIFEST_PATH,
     REPORT_DIR,
     VERSIONS_DIR,
+    ArtifactSerializer,
     evaluation_path,
     report_path,
     scenario_path,
 )
+
+
+class _AdapterSerializer:
+    def __init__(self, adapter: TypeAdapter) -> None:
+        self.adapter = adapter
+
+    def dump(self, value: object) -> bytes:
+        return self.adapter.dump_json(value, indent=2)
+
+    def load(self, payload: bytes) -> object:
+        return self.adapter.validate_json(payload)
 
 
 def _scenario() -> Scenario:
@@ -48,6 +60,12 @@ def test_layout_uses_existing_version_and_domain_identifiers() -> None:
     assert REPORT_DIR == PurePosixPath("reports")
 
 
+@pytest.mark.parametrize("version_id", ["", " ", "../outside", "/tmp/outside", "v0", "v1/..", "v1x"])
+def test_scenario_path_rejects_invalid_version_ids(version_id: str) -> None:
+    with pytest.raises(ValueError, match="Invalid specification version ID"):
+        scenario_path(version_id)
+
+
 def test_existing_schema_json_round_trip_preserves_contract_fields() -> None:
     original = _scenario()
     loaded = Scenario.model_validate_json(original.model_dump_json(indent=2))
@@ -55,6 +73,19 @@ def test_existing_schema_json_round_trip_preserves_contract_fields() -> None:
     assert loaded == original
     assert loaded.scenario_id == "sc_1"
     assert loaded.specification_version == "v3"
+
+
+def test_type_adapter_contract_supports_utf8_indented_collection_json() -> None:
+    serializer: ArtifactSerializer[list[Scenario]] = _AdapterSerializer(
+        TypeAdapter(list[Scenario])
+    )
+    original = [_scenario()]
+    payload = serializer.dump(original)
+    loaded = serializer.load(payload)
+
+    assert payload.startswith(b"[\n  {")
+    assert b"No disclosure" in payload
+    assert loaded == original
 
 
 def test_loaded_artifact_rejects_unknown_fields_and_invalid_version() -> None:

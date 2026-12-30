@@ -103,14 +103,20 @@ On load, manifest validation enforces:
 
 Phase 11.1 serialization contract: JSON is UTF-8, indented by two spaces, and
 serialized through the existing Pydantic model or `TypeAdapter` for collections.
-Loading must validate with that same schema and then run the domain validator when
-one exists. Unknown fields remain rejected by the strict Phase 8–10 schemas. Persisted
-timestamps remain timezone-aware UTC as required by those schemas. Cross-artifact
-references (IDs and specification versions) must resolve against the artifact set
-being loaded; malformed JSON, schema failures, unresolved references, and path/version
-mismatches are invalid persisted state and surface as `StorageError` at the storage
-boundary. Pending/unapproved objects must not be represented as approved baselines.
+Validation has distinct layers: schema validation parses JSON with the existing
+Pydantic model or `TypeAdapter`; domain validation applies the existing scenario,
+specification, or evaluation validator; cross-artifact validation checks referenced
+IDs and specification versions against the artifact set being loaded. Unknown fields
+remain rejected by strict Phase 8–10 schemas, and persisted timestamps remain
+timezone-aware UTC as required by those schemas. When a future storage operation
+performs these checks, malformed JSON, schema failures, unresolved references, and
+path/version mismatches must be translated to `StorageError` at its storage boundary.
+Pending/unapproved objects must not be represented as approved baselines. This phase
+defines these responsibilities; it does not implement or claim executable
+cross-artifact validation.
 
-The contracts module exposes typing-only serializer and metadata interfaces plus
-canonical relative path names. Actual serializers, reads, writes, artifact lifecycle,
+The contracts module exposes a typing-only serializer interface that accepts either
+one schema model or a collection validated by `TypeAdapter`, plus canonical relative
+path names. Domain models keep their own identifiers and provenance fields; there is
+no universal metadata model. Actual serializers, reads, writes, artifact lifecycle,
 and report generation remain outside this phase.

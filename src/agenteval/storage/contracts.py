@@ -1,34 +1,20 @@
 """Names and typing contracts for local artifact storage; no file I/O lives here."""
 
-from collections.abc import Mapping
+import re
 from pathlib import PurePosixPath
 from typing import Protocol, TypeVar
 from urllib.parse import quote
 
-from pydantic import BaseModel
-
-ModelT = TypeVar("ModelT", bound=BaseModel)
-
-
-class ArtifactSerializer(Protocol[ModelT]):
-    """Serialization boundary for an existing validated Pydantic schema."""
-
-    def dump(self, value: ModelT) -> bytes: ...
-
-    def load(self, payload: bytes) -> ModelT: ...
+PayloadT = TypeVar("PayloadT")
+VERSION_ID_PATTERN = re.compile(r"v([1-9]\d*)")
 
 
-class ArtifactMetadata(Protocol):
-    """Common identity and provenance fields required from persisted artifacts."""
+class ArtifactSerializer(Protocol[PayloadT]):
+    """Serialization boundary for a schema model or a TypeAdapter collection."""
 
-    @property
-    def artifact_id(self) -> str: ...
+    def dump(self, value: PayloadT) -> bytes: ...
 
-    @property
-    def specification_version(self) -> str: ...
-
-    @property
-    def metadata(self) -> Mapping[str, object]: ...
+    def load(self, payload: bytes) -> PayloadT: ...
 
 
 # Paths are relative to <project-root>/agenteval. IDs come from the domain schemas.
@@ -41,7 +27,9 @@ REPORT_DIR = PurePosixPath("reports")
 
 
 def scenario_path(version_id: str) -> PurePosixPath:
-    """Return the established version-local scenario artifact path."""
+    """Return the version-local scenario path for a valid immutable version ID."""
+    if not isinstance(version_id, str) or VERSION_ID_PATTERN.fullmatch(version_id) is None:
+        raise ValueError(f"Invalid specification version ID: {version_id!r}")
     return VERSIONS_DIR / version_id / SCENARIO_FILE
 
 

@@ -1,4 +1,3 @@
-import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
@@ -16,9 +15,9 @@ from agenteval.core.spec.schemas import (
     WorkflowSpecification,
 )
 from agenteval.core.spec.validator import validate_formalization, validate_specification
+from agenteval.storage.contracts import VERSION_ID_PATTERN
 from agenteval.storage.file_manager import atomic_write_text, read_text
 
-_VERSION_RE = re.compile(r"^v([1-9]\d*)$")
 _FORMALIZATION_LIST_ADAPTER = TypeAdapter(list[FormalizationResult])
 _SCENARIO_LIST_ADAPTER = TypeAdapter(list[Scenario])
 
@@ -55,7 +54,7 @@ class ApprovedBaseline(_StrictStorageModel):
 
 
 def _parse_version_number(version_id: str) -> int:
-    match = _VERSION_RE.match(version_id)
+    match = VERSION_ID_PATTERN.fullmatch(version_id)
     if match is None:
         raise StorageError(f"Invalid specification version ID: {version_id!r}")
     return int(match.group(1))
@@ -135,7 +134,7 @@ class LocalStorage:
             if self.versions_dir.exists():
                 for entry in self.versions_dir.iterdir():
                     if entry.is_dir():
-                        match = _VERSION_RE.match(entry.name)
+                        match = VERSION_ID_PATTERN.fullmatch(entry.name)
                         if match is not None:
                             max_num = max(max_num, int(match.group(1)))
         except OSError as exc:
