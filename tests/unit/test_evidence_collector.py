@@ -326,8 +326,10 @@ def test_validate_and_associate_evidence_with_scenario() -> None:
     assoc = associate_evidence_with_scenario(items, sc, known_constraint_ids=["c_1"])
     assert assoc["constraint_associations"] == {"c_1": []}
     assert assoc["rubric_associations"] == {"r_1": []}
-    assert assoc["verified_references"] == ["c_1"]
-    assert assoc["unresolved_references"] == ["r_1"]
+    assert assoc["verified_constraints"] == ["c_1"]
+    assert assoc["unresolved_constraints"] == []
+    assert assoc["verified_rubrics"] == []
+    assert assoc["unresolved_rubrics"] == ["r_1"]
 
     # Scenario/result mismatch rejected even when evidence_items is empty
     with pytest.raises(ValueError, match="does not match scenario"):
@@ -388,3 +390,21 @@ def test_validate_and_associate_evidence_with_scenario() -> None:
 
     with pytest.raises(ValueError, match="does not match scenario"):
         associate_evidence_with_scenario([ev_constraint.model_copy(update={"scenario_id": "other"})], sc_ns)
+
+    # Event-backed & result-backed content integrity checks
+    with pytest.raises(ValueError, match="unexpected content keys"):
+        validate_evidence_collection([items[0].model_copy(update={"content": {"fabricated": 1}})], res, sc)
+    with pytest.raises(ValueError, match="status does not match"):
+        validate_evidence_collection([items[0].model_copy(update={"content": {"status": "FAILED"}})], res, sc)
+    with pytest.raises(ValueError, match="timestamp does not match"):
+        validate_evidence_collection(
+            [items[0].model_copy(update={"timestamp": datetime(2026, 12, 30, 11, 0, 0, tzinfo=timezone.utc)})],
+            res,
+            sc,
+        )
+    with pytest.raises(ValueError, match="timestamp does not match"):
+        validate_evidence_collection(
+            [res_out_ev.model_copy(update={"timestamp": datetime(2026, 12, 30, 11, 0, 0, tzinfo=timezone.utc)})],
+            res,
+            sc,
+        )
