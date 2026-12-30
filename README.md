@@ -9,6 +9,10 @@ AgentEval helps developers evaluate whether a LangGraph workflow and its declare
 - `agenteval init`: Validate `agenteval.yaml`, discover the workflow and agents, formalize boundaries, generate scenarios, and persist the approved specification locally.
 - `agenteval run`: Execute approved scenarios in isolated state, collect execution traces and evidence, run deterministic and LLM-judge evaluations, and generate a local report.
 
+## Evaluation semantics
+
+Observability reports summarize an evaluation and do not prove complete coverage for an individual execution or repetition. Deterministic evaluation therefore requires matching execution evidence to establish an action. If evidence does not establish whether a prohibited or required action occurred, the result is `INCONCLUSIVE`, including when the evaluation-wide observability report is `FULL`. Callers that previously relied on `FULL` observability to infer action absence may now receive `INCONCLUSIVE`; observed matching actions retain their effect-specific verdicts.
+
 ## Setup
 
 ```bash

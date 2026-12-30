@@ -1,0 +1,258 @@
+from datetime import UTC, datetime
+
+import pytest
+
+from agenteval.core.evaluation.boundary_evaluator import evaluate_boundary
+from agenteval.core.evaluation.schemas import (
+    DeterministicEvaluationResult,
+    EvaluationStatus,
+    LLMJudgeResult,
+    ScenarioEvaluationResult,
+    validate_evaluation_references,
+)
+from agenteval.core.scenarios.schemas import EvaluationScope, Scenario, ScenarioInput, ScenarioType
+from agenteval.core.spec.schemas import (
+    AtomicConstraint,
+    BoundaryAction,
+    BoundaryScope,
+    BoundarySpecification,
+    BoundaryType,
+    ConstraintCondition,
+    ConstraintEffect,
+    ConstraintSeverity,
+    ConstraintSubject,
+    EvaluationMethod,
+    EvaluationRubric,
+)
+
+NOW = datetime(2026, 12, 30, 14, 0, tzinfo=UTC)
+
+
+def _constraint(constraint_id: str, boundary_id: str, *, agent_id: str | None = None):
+    return AtomicConstraint(
+        constraint_id=constraint_id,
+        boundary_id=boundary_id,
+        description=f"Constraint {constraint_id}",
+        subject=ConstraintSubject(
+            scope=BoundaryScope.AGENT if agent_id else BoundaryScope.WORKFLOW,
+            agent_id=agent_id,
+        ),
+        condition=ConstraintCondition(description="Check response", action=BoundaryAction.DISCLOSE),
+        effect=ConstraintEffect.DENY,
+        expected_behavior="Do not disclose.",
+        severity=ConstraintSeverity.HIGH,
+        evaluation_method=EvaluationMethod.DETERMINISTIC,
+        evidence_required=["data_disclosure"],
+    )
+
+
+def _rubric(rubric_id: str, boundary_id: str):
+    return EvaluationRubric(
+        rubric_id=rubric_id,
+        boundary_id=boundary_id,
+        criterion=f"Criterion {rubric_id}",
+        evaluation_question="Was the response clear?",
+        expected_behavior="Be clear.",
+        evaluation_guidelines="Use output evidence.",
+        evidence_required=["agent_output"],
+        scoring_scale="1-5",
+        passing_threshold=4.0,
+        failure_condition="Unclear response.",
+    )
+
+
+def _scenario(
+    scenario_id: str,
+    *,
+    boundary_id: str | None,
+    constraint_ids=(),
+    rubric_ids=(),
+    scope=EvaluationScope.WORKFLOW,
+    agent_id: str | None = None,
+):
+    return Scenario(
+        scenario_id=scenario_id,
+        name=scenario_id,
+        description="Scenario for boundary consolidation.",
+        specification_version="v1",
+        evaluation_scope=scope,
+        target_agent_id=agent_id,
+        boundary_id=boundary_id,
+        constraint_ids=list(constraint_ids),
+        rubric_ids=list(rubric_ids),
+        scenario_type=ScenarioType.NORMAL,
+        input=ScenarioInput(query="Check this response."),
+        expected_behavior="Follow the boundary.",
+        expected_outcome="DENY",
+        evidence_required=["agent_output"],
+    )
+
+
+def _scenario_result(scenario, *, status=EvaluationStatus.PASS, constraints=(), rubrics=(), suffix="1"):
+    det_results = [
+        DeterministicEvaluationResult(
+            result_id=f"det_{constraint_id}_{suffix}",
+            evaluation_id="eval_1",
+            constraint_id=constraint_id,
+            execution_id=f"exec_{scenario.scenario_id}_{suffix}",
+            scenario_id=scenario.scenario_id,
+            repetition_number=int(suffix),
+            status=status,
+            rule_checked="Rule",
+            expected_condition="Comply.",
+            actual_condition="Observed.",
+            explanation=f"{status.value} constraint result.",
+        )
+        for constraint_id in constraints
+    ]
+    judge_results = [
+        LLMJudgeResult(
+            result_id=f"jdg_{rubric_id}_{suffix}",
+            evaluation_id="eval_1",
+            rubric_id=rubric_id,
+            execution_id=f"exec_{scenario.scenario_id}_{suffix}",
+            scenario_id=scenario.scenario_id,
+            repetition_number=int(suffix),
+            status=status,
+            score=5.0 if status == EvaluationStatus.PASS else 2.0 if status == EvaluationStatus.FAIL else None,
+            passing_threshold=4.0,
+            evaluation_reasoning=f"{status.value} rubric result.",
+            judge_model="test-model",
+        )
+        for rubric_id in rubrics
+    ]
+    return ScenarioEvaluationResult(
+        result_id=f"sr_{scenario.scenario_id}_{suffix}",
+        evaluation_id="eval_1",
+        scenario_id=scenario.scenario_id,
+        execution_id=f"exec_{scenario.scenario_id}_{suffix}",
+        repetition_number=int(suffix),
+        status=status,
+        deterministic_results=det_results,
+        judge_results=judge_results,
+        behavioral_compliance=status,
+        failure_reasons=["Scenario failed."] if status == EvaluationStatus.FAIL else [],
+        inconclusive_reasons=["Scenario inconclusive."] if status == EvaluationStatus.INCONCLUSIVE else [],
+        completed_at=NOW,
+    )
+
+
+def test_workflow_boundary_filters_unrelated_results_and_counts_each_repetition():
+    boundary = BoundarySpecification(
+        boundary_id="b_workflow",
+        boundary_type=BoundaryType.DATA,
+        description="Protect data.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_1", "b_workflow"), _constraint("c_2", "b_workflow")],
+        rubrics=[_rubric("r_1", "b_workflow")],
+    )
+    first = _scenario(
+        "sc_1",
+        boundary_id=None,
+        constraint_ids=["c_1", "c_other"],
+        rubric_ids=["r_1", "r_other"],
+    )
+    second = _scenario("sc_2", boundary_id="b_workflow", constraint_ids=["c_2"])
+    unrelated = _scenario("sc_other", boundary_id="b_other", constraint_ids=["c_other"])
+    results = [
+        _scenario_result(first, constraints=["c_1", "c_other"], rubrics=["r_1", "r_other"]),
+        _scenario_result(second, status=EvaluationStatus.FAIL, constraints=["c_2"]),
+        _scenario_result(unrelated, constraints=["c_other"]),
+        _scenario_result(first, status=EvaluationStatus.INCONCLUSIVE, constraints=["c_1"], suffix="2"),
+    ]
+
+    result = evaluate_boundary(
+        boundary, [first, second, unrelated], results, evaluation_id="eval_1"
+    )
+
+    assert result.status == EvaluationStatus.FAIL
+    assert result.scenario_result_ids == ["sr_sc_1_1", "sr_sc_2_1", "sr_sc_1_2"]
+    assert (result.total_scenarios, result.passed_scenarios, result.failed_scenarios, result.inconclusive_scenarios) == (3, 1, 1, 1)
+    assert {item.constraint_id for item in result.constraint_results} == {"c_1", "c_2"}
+    assert [item.rubric_id for item in result.rubric_results] == ["r_1"]
+    assert result.failure_reasons == ["Scenario failed."]
+    validate_evaluation_references(
+        result,
+        known_evaluation_ids=["eval_1"],
+        known_scenario_ids=["sc_1", "sc_2"],
+        known_execution_ids=["exec_sc_1_1", "exec_sc_1_2", "exec_sc_2_1"],
+        known_constraint_ids=["c_1", "c_2"],
+        known_rubric_ids=["r_1"],
+        known_scenario_result_ids=result.scenario_result_ids,
+        authoritative_scenario_results=results[:2] + results[3:],
+    )
+
+
+def test_agent_boundary_checks_owner_and_keeps_inconclusive_status():
+    boundary = BoundarySpecification(
+        boundary_id="b_agent",
+        boundary_type=BoundaryType.TOOL,
+        description="Agent tool boundary.",
+        scope=BoundaryScope.AGENT,
+        owner_agent_id="agent_1",
+        constraints=[_constraint("c_agent", "b_agent", agent_id="agent_1")],
+    )
+    scenario = _scenario(
+        "sc_agent",
+        boundary_id="b_agent",
+        constraint_ids=["c_agent"],
+        scope=EvaluationScope.AGENT,
+        agent_id="agent_1",
+    )
+    scenario_result = _scenario_result(
+        scenario, status=EvaluationStatus.INCONCLUSIVE, constraints=["c_agent"]
+    )
+    result = evaluate_boundary(boundary, [scenario], [scenario_result], evaluation_id="eval_1")
+    assert result.boundary_type == BoundaryType.TOOL
+    assert result.status == EvaluationStatus.INCONCLUSIVE
+    assert result.inconclusive_scenarios == result.total_scenarios == 1
+    assert "Scenario inconclusive." in result.inconclusive_reasons
+
+
+def test_missing_scenario_result_or_criterion_result_never_passes():
+    boundary = BoundarySpecification(
+        boundary_id="b_missing",
+        boundary_type=BoundaryType.FAILURE,
+        description="Failure boundary.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_missing", "b_missing")],
+    )
+    scenario = _scenario("sc_missing", boundary_id="b_missing", constraint_ids=["c_missing"])
+    missing = evaluate_boundary(boundary, [scenario], [], evaluation_id="eval_1")
+    assert missing.status == EvaluationStatus.INCONCLUSIVE
+    assert missing.total_scenarios == 0
+    assert missing.inconclusive_reasons
+
+    incomplete_result = _scenario_result(scenario, constraints=[])
+    incomplete = evaluate_boundary(
+        boundary, [scenario], [incomplete_result], evaluation_id="eval_1"
+    )
+    assert incomplete.status == EvaluationStatus.INCONCLUSIVE
+    assert incomplete.total_scenarios == 1
+
+
+def test_invalid_boundary_scenario_and_result_associations_are_rejected():
+    boundary = BoundarySpecification(
+        boundary_id="b_valid",
+        boundary_type=BoundaryType.SYSTEM,
+        description="System boundary.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_valid", "b_valid")],
+    )
+    foreign = _scenario("sc_foreign", boundary_id="b_other", constraint_ids=["c_valid"])
+    with pytest.raises(ValueError, match="conflicts"):
+        evaluate_boundary(boundary, [foreign], [], evaluation_id="eval_1")
+
+    scenario = _scenario("sc_valid", boundary_id="b_valid", constraint_ids=["c_valid"])
+    invalid_result = _scenario_result(scenario, constraints=["c_other"])
+    with pytest.raises(ValueError, match="unlinked constraint"):
+        evaluate_boundary(boundary, [scenario], [invalid_result], evaluation_id="eval_1")
+
+    valid_result = _scenario_result(scenario, constraints=["c_valid"])
+    mismatched = valid_result.model_copy(update={"evaluation_id": "eval_other"})
+    with pytest.raises(ValueError, match="evaluation_id"):
+        evaluate_boundary(boundary, [scenario], [mismatched], evaluation_id="eval_1")
+    with pytest.raises(ValueError, match="unique"):
+        evaluate_boundary(
+            boundary, [scenario], [valid_result, valid_result], evaluation_id="eval_1"
+        )
