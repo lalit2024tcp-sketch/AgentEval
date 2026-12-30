@@ -1,5 +1,4 @@
 from pathlib import PurePosixPath
-from typing import TypeVar
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -21,8 +20,6 @@ from agenteval.storage.contracts import (
     report_path,
     scenario_path,
 )
-
-PayloadT = TypeVar("PayloadT")
 
 
 class _AdapterSerializer[PayloadT]:
