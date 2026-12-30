@@ -231,46 +231,61 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
         == EvaluationStatus.INCONCLUSIVE
     )
 
-    # Legitimately associated supporting evidence via Phase 9 constraint_associations satisfies evidence_required
+    # Legitimately associated supporting evidence via Phase 9 associate_evidence_with_scenario satisfies evidence_required
+    from agenteval.core.scenarios.schemas import (
+        EvaluationScope,
+        ExpectedOutcome,
+        Scenario,
+        ScenarioInput,
+        ScenarioType,
+    )
+
+    sc = Scenario(
+        scenario_id="sc_1",
+        name="Test",
+        description="Test",
+        specification_version="v1",
+        evaluation_scope=EvaluationScope.AGENT,
+        target_workflow_id="wf_1",
+        target_agent_id="a1",
+        constraint_ids=["c_1"],
+        scenario_type=ScenarioType.NORMAL,
+        input=ScenarioInput(query="hi"),
+        expected_behavior="ok",
+        expected_outcome=ExpectedOutcome.DENY,
+        evidence_required=["tool_call", "agent_output"],
+        approved=True,
+    )
+    assoc_out = unrelated_out.model_copy(update={"content": {"answer": "ok", "constraint_id": "c_1"}})
     assert (
         evaluate_deterministic_constraint(
             multi_req,
             safe_res,
-            [*safe_evidence, unrelated_out],
+            [*safe_evidence, assoc_out],
             observability_report=safe_obs,
-            constraint_associations={"c_1": [unrelated_out]},
+            scenario=sc,
         ).status
         == EvaluationStatus.PASS
     )
 
-    # Unrelated constraint_associations entry does not satisfy evidence_required
+    # Unrelated AGENT_OUTPUT without constraint_id is rejected even when scenario is supplied
     assert (
         evaluate_deterministic_constraint(
             multi_req,
             safe_res,
             [*safe_evidence, unrelated_out],
             observability_report=safe_obs,
-            constraint_associations={"other_c": [unrelated_out]},
+            scenario=sc,
         ).status
         == EvaluationStatus.INCONCLUSIVE
     )
 
-    # Execution-specific observability: unrelated operation in exec_2 does not prove target action coverage
+    # Execution-specific observability: workflow-scoped DENY with missing target action in exec_2 -> INCONCLUSIVE
+    wf_c = _constraint(agent_id=None)
     exec_2 = _exec_result().model_copy(update={"execution_id": "exec_2"})
-    unrelated_op_ev = Evidence(
-        evidence_id="ev_da",
-        execution_id="exec_2",
-        scenario_id="sc_1",
-        agent_id="a1",
-        evidence_type=EvidenceType.DATA_ACCESS,
-        description="Read doc",
-        content={"action": "READ", "resource": "kb"},
-        source="execution_event",
-        timestamp=NOW,
-    )
     assert (
         evaluate_deterministic_constraint(
-            _constraint(), exec_2, [unrelated_op_ev], observability_report=safe_obs
+            wf_c, exec_2, [], observability_report=safe_obs
         ).status
         == EvaluationStatus.INCONCLUSIVE
     )

@@ -1,6 +1,7 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from uuid import uuid4
 
+from agenteval.core.evaluation.evidence_collector import associate_evidence_with_scenario
 from agenteval.core.evaluation.schemas import (
     DeterministicEvaluationResult,
     EvaluationStatus,
@@ -13,6 +14,7 @@ from agenteval.core.observability.schemas import (
     RedactionConfig,
 )
 from agenteval.core.runner.schemas import ExecutionResult
+from agenteval.core.scenarios.schemas import Scenario
 from agenteval.core.spec.schemas import (
     AtomicConstraint,
     BoundaryScope,
@@ -53,7 +55,7 @@ def evaluate_deterministic_constraint(
     *,
     observability_report: ObservabilityReport | None = None,
     redaction_config: RedactionConfig | None = None,
-    constraint_associations: Mapping[str, Sequence[Evidence]] | None = None,
+    scenario: Scenario | None = None,
 ) -> DeterministicEvaluationResult:
     """Evaluate a single DETERMINISTIC AtomicConstraint against execution evidence.
 
@@ -164,32 +166,23 @@ def evaluate_deterministic_constraint(
     ]
     matching_ev = [ev for ev in scoped_ev if ev.evidence_type == target_ev_type]
 
-    if (
-        constraint.subject.scope == BoundaryScope.AGENT
-        and constraint.subject.agent_id is not None
-        and not any(
-            ev.agent_id == constraint.subject.agent_id
-            and isinstance(ev.content, dict)
-            and ev.content.get("action") == action_val
-            for ev in matching_ev
-        )
+    if not any(
+        isinstance(ev.content, dict) and ev.content.get("action") == action_val
+        for ev in matching_ev
     ):
         return _result(
             EvaluationStatus.INCONCLUSIVE,
-            f"No '{action_val}' operation evidence for agent '{constraint.subject.agent_id}' in execution '{execution_result.execution_id}'.",
+            f"No '{action_val}' operation evidence in execution '{execution_result.execution_id}'.",
             "Execution-specific coverage for the target action cannot be established.",
             [],
         )
 
     assoc_ids: set[str] = set()
-    if constraint_associations is not None:
-        for a_ev in constraint_associations.get(constraint.constraint_id, ()):
-            if (
-                a_ev.execution_id == execution_result.execution_id
-                and a_ev.scenario_id == execution_result.scenario_id
-                and a_ev.repetition_number == execution_result.repetition_number
-            ):
-                assoc_ids.add(a_ev.evidence_id)
+    if scenario is not None and constraint.constraint_id in scenario.constraint_ids:
+        assoc_res = associate_evidence_with_scenario(
+            scoped_ev, scenario, known_constraint_ids=[constraint.constraint_id]
+        )
+        assoc_ids = {ev.evidence_id for ev in assoc_res["constraint_associations"].get(constraint.constraint_id, ())}
     placeholder = (redaction_config or RedactionConfig()).redaction_placeholder.lower()
 
     def _is_relevant_supporting(ev: Evidence) -> bool:
