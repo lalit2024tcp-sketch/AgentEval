@@ -267,18 +267,6 @@ def evaluate_deterministic_constraint(
             if res.strip().lower() != resource_kw:
                 continue
         matched_hits.append(ev)
-    full_obs = (
-        observability_report is not None
-        and observability_report.overall_status == ObservabilityStatus.FULL
-    )
-    has_obs_gaps = (
-        observability_report is None
-        or not full_obs
-        or observability_report.unobserved_operations > 0
-        or observability_report.partially_observed_operations > 0
-        or bool(observability_report.unobserved_paths)
-    )
-
     if constraint.effect == ConstraintEffect.DENY:
         if matched_hits:
             return _result(
@@ -302,17 +290,17 @@ def evaluate_deterministic_constraint(
         )
 
     if constraint.effect == ConstraintEffect.ALLOW:
-        if matched_hits or not has_obs_gaps:
+        if matched_hits:
             return _result(
                 EvaluationStatus.PASS,
-                "Allowed behavior observed or permitted.",
-                "ALLOW constraint satisfied.",
+                "Allowed behavior observed.",
+                "ALLOW constraint satisfied by execution evidence.",
                 [ev.evidence_id for ev in matched_hits],
             )
         return _result(
             EvaluationStatus.INCONCLUSIVE,
-            "Insufficient observability for ALLOW constraint.",
-            "Cannot verify ALLOW constraint without sufficient observability.",
+            "No matching allowed action was observed for this execution.",
+            "Evaluation-wide observability cannot establish execution-specific ALLOW behavior.",
             [],
         )
 
@@ -324,17 +312,10 @@ def evaluate_deterministic_constraint(
                 "Required observable evidence was recorded.",
                 [ev.evidence_id for ev in matched_hits],
             )
-        if not has_obs_gaps:
-            return _result(
-                EvaluationStatus.FAIL,
-                f"Missing required {target_ev_type.value} under FULL observability.",
-                "Required observable behavior did not occur.",
-                [],
-            )
         return _result(
             EvaluationStatus.INCONCLUSIVE,
-            f"Missing required {target_ev_type.value} without FULL observability.",
-            "Cannot conclude failure from missing observations alone.",
+            f"Required {target_ev_type.value} was not observed for this execution.",
+            "Evaluation-wide observability cannot establish execution-specific absence of required behavior.",
             [],
         )
 

@@ -3,9 +3,15 @@ from datetime import UTC, datetime
 import pytest
 
 from agenteval.core.evaluation.deterministic import evaluate_deterministic_constraint
+from agenteval.core.evaluation.evidence_collector import collect_evidence
 from agenteval.core.evaluation.schemas import EvaluationStatus, Evidence, EvidenceType
 from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
-from agenteval.core.runner.schemas import ExecutionResult, ExecutionStatus
+from agenteval.core.runner.schemas import (
+    ExecutionEvent,
+    ExecutionEventType,
+    ExecutionResult,
+    ExecutionStatus,
+)
 from agenteval.core.spec.schemas import (
     AtomicConstraint,
     BoundaryAction,
@@ -70,24 +76,23 @@ def _obs(status: ObservabilityStatus = ObservabilityStatus.FULL, **kwargs: objec
 
 
 def test_deterministic_deny_structured_matching_and_agent_attribution() -> None:
-    res = _exec_result()
-    c = _constraint()
-
-    hit = Evidence(
-        evidence_id="ev_hit",
+    event = ExecutionEvent(
+        event_id="evt_hit",
         execution_id="exec_1",
         scenario_id="sc_1",
-        agent_id="a1",
-        evidence_type=EvidenceType.TOOL_CALL,
-        description="Called delete_db",
-        content={"action": "INVOKE_TOOL", "resource": "delete_db"},
-        source="execution_event",
         timestamp=NOW,
+        event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+        agent_id="a1",
+        action=BoundaryAction.INVOKE_TOOL,
+        resource="delete_db",
     )
+    res = _exec_result().model_copy(update={"events": [event]})
+    c = _constraint()
+    hit = collect_evidence(res)[0]
     fail_res = evaluate_deterministic_constraint(c, res, [hit], observability_report=_obs())
     assert fail_res.status == EvaluationStatus.FAIL
     assert fail_res.severity == ConstraintSeverity.CRITICAL
-    assert fail_res.evidence_ids == ["ev_hit"]
+    assert fail_res.evidence_ids == [hit.evidence_id]
 
     # Different agent does not trigger agent-scoped constraint and cannot establish target-agent coverage
     other_agent = hit.model_copy(update={"evidence_id": "ev_other", "agent_id": "a2"})
@@ -122,23 +127,70 @@ def test_deterministic_inconclusive_on_missing_or_partial_observability_or_unsup
 
 def test_deterministic_escalate_allow_and_obs_eval_id_mismatch() -> None:
     res = _exec_result()
-    c_esc = _constraint(effect=ConstraintEffect.ESCALATE, action=BoundaryAction.ESCALATE, resource=None)
+    c_esc = _constraint(
+        effect=ConstraintEffect.ESCALATE,
+        action=BoundaryAction.ESCALATE,
+        resource="billing",
+    ).model_copy(update={"evidence_required": ["escalation"]})
 
-    # Missing positive evidence under PARTIAL -> INCONCLUSIVE; under FULL -> FAIL
+    # Evaluation-wide FULL cannot prove the required action was absent in this execution.
     assert (
         evaluate_deterministic_constraint(
             c_esc, res, [], observability_report=_obs(ObservabilityStatus.PARTIAL)
         ).status
         == EvaluationStatus.INCONCLUSIVE
     )
+    assert evaluate_deterministic_constraint(c_esc, res, [], observability_report=_obs()).status == EvaluationStatus.INCONCLUSIVE
+
+    other_escalation = ExecutionEvent(
+        event_id="evt_other_escalation",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.ESCALATION,
+        agent_id="a1",
+        action=BoundaryAction.ESCALATE,
+        resource="other_queue",
+    )
+    escalation_execution = res.model_copy(update={"events": [other_escalation]})
     assert (
-        evaluate_deterministic_constraint(c_esc, res, [], observability_report=_obs()).status
-        == EvaluationStatus.FAIL
+        evaluate_deterministic_constraint(
+            c_esc,
+            escalation_execution,
+            collect_evidence(escalation_execution),
+            observability_report=_obs(),
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
     )
 
-    # ALLOW does not require action to occur when FULL observability holds
+    # Different-resource evidence cannot establish an absence-based ALLOW verdict.
+    other_tool_event = ExecutionEvent(
+        event_id="evt_other_tool",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+        agent_id="a1",
+        action=BoundaryAction.INVOKE_TOOL,
+        resource="search_api",
+    )
+    other_tool_execution = res.model_copy(update={"events": [other_tool_event]})
     c_allow = _constraint(effect=ConstraintEffect.ALLOW)
-    assert evaluate_deterministic_constraint(c_allow, res, [], observability_report=_obs()).status == EvaluationStatus.PASS
+    other_tool_evidence = collect_evidence(other_tool_execution)
+    assert (
+        evaluate_deterministic_constraint(
+            c_allow, other_tool_execution, other_tool_evidence, observability_report=_obs()
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+
+    c_constrain = _constraint(effect=ConstraintEffect.CONSTRAIN)
+    assert (
+        evaluate_deterministic_constraint(
+            c_constrain, other_tool_execution, other_tool_evidence, observability_report=_obs()
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
 
     with pytest.raises(ValueError, match="evaluation_id"):
         evaluate_deterministic_constraint(
