@@ -340,3 +340,18 @@ def test_evaluation_schema_validation_errors() -> None:
             b_ref,
             authoritative_scenario_results=[inherited.model_copy(update={"result_id": "sc_res_inh", "repetition_number": 2})],
         )
+    with pytest.raises(ValueError, match="Duplicate scenario result_id"):
+        validate_evaluation_references(
+            b_ref,
+            authoritative_scenario_results=[
+                inherited.model_copy(update={"result_id": "sc_res_inh"}),
+                inherited.model_copy(update={"result_id": "sc_res_inh"}),
+            ],
+        )
+    with pytest.raises(ValueError, match="does not match boundary evaluation_id"):
+        validate_evaluation_references(
+            b_ref,
+            authoritative_scenario_results=[
+                inherited.model_copy(update={"result_id": "sc_res_inh", "evaluation_id": "other_eval"})
+            ],
+        )

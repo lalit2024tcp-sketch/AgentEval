@@ -334,13 +334,22 @@ def validate_evaluation_references(
         raise ValueError(f"Unresolved evaluation_id '{result.evaluation_id}'.")
     if isinstance(result, BoundaryEvaluationResult):
         if authoritative_scenario_results is not None:
-            sc_map = {sr.result_id: sr for sr in authoritative_scenario_results}
+            sc_map: dict[str, ScenarioEvaluationResult] = {}
+            for sr in authoritative_scenario_results:
+                if sr.result_id in sc_map:
+                    raise ValueError(f"Duplicate scenario result_id '{sr.result_id}' in authoritative_scenario_results.")
+                sc_map[sr.result_id] = sr
             missing_sr = set(result.scenario_result_ids) - set(sc_map)
             if missing_sr:
                 raise ValueError(f"Unresolved scenario_result_ids: {sorted(missing_sr)}.")
-            _validate_boundary_nested_identities(
-                result, [sc_map[rid] for rid in result.scenario_result_ids]
-            )
+            ref_results = [sc_map[rid] for rid in result.scenario_result_ids]
+            for sr in ref_results:
+                if sr.evaluation_id != result.evaluation_id:
+                    raise ValueError(
+                        f"Referenced scenario_result '{sr.result_id}' evaluation_id '{sr.evaluation_id}' "
+                        f"does not match boundary evaluation_id '{result.evaluation_id}'."
+                    )
+            _validate_boundary_nested_identities(result, ref_results)
         elif known_scenario_result_ids is not None:
             missing_sr = set(result.scenario_result_ids) - set(known_scenario_result_ids)
             if missing_sr:
