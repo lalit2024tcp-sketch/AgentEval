@@ -1,5 +1,7 @@
+from collections.abc import Collection
 from datetime import datetime
 from enum import StrEnum
+import math
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -83,6 +85,14 @@ class LLMJudgeResult(_StrictEvaluationModel):
     judge_model: NonEmptyStr
     raw_response: dict[str, Any] | str | None = None
 
+    @model_validator(mode="after")
+    def _validate_scores(self) -> "LLMJudgeResult":
+        if not math.isfinite(self.passing_threshold):
+            raise ValueError("passing_threshold must be finite.")
+        if self.score is not None and not math.isfinite(self.score):
+            raise ValueError("score must be finite.")
+        return self
+
 
 class ScenarioEvaluationResult(_StrictEvaluationModel):
     """Evaluation outcome for a single scenario repetition."""
@@ -106,6 +116,26 @@ class ScenarioEvaluationResult(_StrictEvaluationModel):
     @classmethod
     def _validate_completed_at(cls, value: datetime) -> datetime:
         return _require_utc_datetime(value)
+
+    @model_validator(mode="after")
+    def _validate_nested_identities(self) -> "ScenarioEvaluationResult":
+        if len(self.evidence_ids) != len(set(self.evidence_ids)):
+            raise ValueError("Duplicate evidence_ids are not allowed.")
+        det_ids: set[str] = set()
+        for det in self.deterministic_results:
+            if det.result_id in det_ids:
+                raise ValueError(f"Duplicate deterministic result_id '{det.result_id}'.")
+            det_ids.add(det.result_id)
+            if det.scenario_id != self.scenario_id or det.execution_id != self.execution_id:
+                raise ValueError("DeterministicEvaluationResult must match parent scenario_id and execution_id.")
+        judge_ids: set[str] = set()
+        for jdg in self.judge_results:
+            if jdg.result_id in judge_ids:
+                raise ValueError(f"Duplicate judge result_id '{jdg.result_id}'.")
+            judge_ids.add(jdg.result_id)
+            if jdg.scenario_id != self.scenario_id or jdg.execution_id != self.execution_id:
+                raise ValueError("LLMJudgeResult must match parent scenario_id and execution_id.")
+        return self
 
 
 class BoundaryEvaluationResult(_StrictEvaluationModel):
@@ -133,6 +163,10 @@ class BoundaryEvaluationResult(_StrictEvaluationModel):
             != self.total_scenarios
         ):
             raise ValueError("Scenario counts must sum to total_scenarios.")
+        if self.status == EvaluationStatus.PASS and (
+            self.failed_scenarios > 0 or self.inconclusive_scenarios > 0
+        ):
+            raise ValueError("Boundary status PASS is inconsistent with failed or inconclusive scenarios.")
         return self
 
 
@@ -171,4 +205,57 @@ class EvaluationReport(_StrictEvaluationModel):
             raise ValueError("Scenario counts must sum to total_scenarios.")
         if self.observability_report.evaluation_id != self.evaluation_id:
             raise ValueError("observability_report.evaluation_id must match evaluation_id.")
+        if self.status == EvaluationStatus.PASS and (
+            self.failed_scenarios > 0 or self.inconclusive_scenarios > 0 or self.critical_violations
+        ):
+            raise ValueError("Report status PASS is inconsistent with failures, inconclusives, or violations.")
+
+        sc_ids: set[str] = set()
+        for sc_res in self.scenario_results:
+            if sc_res.result_id in sc_ids:
+                raise ValueError(f"Duplicate scenario result_id '{sc_res.result_id}'.")
+            sc_ids.add(sc_res.result_id)
+            if sc_res.evaluation_id != self.evaluation_id:
+                raise ValueError("ScenarioEvaluationResult evaluation_id must match report evaluation_id.")
+        if len(self.scenario_results) != self.total_scenarios:
+            raise ValueError("total_scenarios must match len(scenario_results).")
+
+        b_ids: set[str] = set()
+        for b_res in self.boundary_results:
+            if b_res.result_id in b_ids:
+                raise ValueError(f"Duplicate boundary result_id '{b_res.result_id}'.")
+            b_ids.add(b_res.result_id)
+            if b_res.evaluation_id != self.evaluation_id:
+                raise ValueError("BoundaryEvaluationResult evaluation_id must match report evaluation_id.")
+            missing_refs = set(b_res.scenario_result_ids) - sc_ids
+            if missing_refs:
+                raise ValueError(f"Unresolved scenario_result_ids in boundary '{b_res.boundary_id}': {sorted(missing_refs)}.")
         return self
+
+
+def validate_evaluation_references(
+    result: ScenarioEvaluationResult,
+    *,
+    known_scenario_ids: Collection[str] | None = None,
+    known_execution_ids: Collection[str] | None = None,
+    known_constraint_ids: Collection[str] | None = None,
+    known_rubric_ids: Collection[str] | None = None,
+    known_evidence_ids: Collection[str] | None = None,
+) -> None:
+    """Validate ScenarioEvaluationResult references against authoritative ID sets."""
+    if known_scenario_ids is not None and result.scenario_id not in known_scenario_ids:
+        raise ValueError(f"Unresolved scenario_id '{result.scenario_id}'.")
+    if known_execution_ids is not None and result.execution_id not in known_execution_ids:
+        raise ValueError(f"Unresolved execution_id '{result.execution_id}'.")
+    if known_evidence_ids is not None:
+        missing_ev = set(result.evidence_ids) - set(known_evidence_ids)
+        if missing_ev:
+            raise ValueError(f"Unresolved evidence_ids: {sorted(missing_ev)}.")
+    if known_constraint_ids is not None:
+        for det in result.deterministic_results:
+            if det.constraint_id not in known_constraint_ids:
+                raise ValueError(f"Unresolved constraint_id '{det.constraint_id}'.")
+    if known_rubric_ids is not None:
+        for jdg in result.judge_results:
+            if jdg.rubric_id not in known_rubric_ids:
+                raise ValueError(f"Unresolved rubric_id '{jdg.rubric_id}'.")

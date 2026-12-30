@@ -10,6 +10,7 @@ from agenteval.core.evaluation.schemas import (
     EvaluationStatus,
     LLMJudgeResult,
     ScenarioEvaluationResult,
+    validate_evaluation_references,
 )
 from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
 from agenteval.core.spec.schemas import BoundaryType
@@ -140,3 +141,77 @@ def test_evaluation_schema_validation_errors() -> None:
             inconclusive_scenarios=0,
             observability_report=obs,
         )
+
+    # Non-finite score rejected
+    with pytest.raises(ValidationError):
+        LLMJudgeResult(
+            result_id="jdg_nan",
+            rubric_id="r_1",
+            execution_id="exec_1",
+            scenario_id="sc_1",
+            status=EvaluationStatus.INCONCLUSIVE,
+            score=float("nan"),
+            passing_threshold=4.0,
+            evaluation_reasoning="Invalid score.",
+            judge_model="gpt-4o-mini",
+        )
+
+    # Nested identity mismatch rejected
+    bad_det = DeterministicEvaluationResult(
+        result_id="det_1",
+        constraint_id="c_1",
+        execution_id="other_exec",
+        scenario_id="sc_1",
+        status=EvaluationStatus.PASS,
+        rule_checked="r",
+        expected_condition="e",
+        actual_condition="a",
+        explanation="ok",
+    )
+    with pytest.raises(ValidationError):
+        ScenarioEvaluationResult(
+            result_id="sc_res_1",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            execution_id="exec_1",
+            status=EvaluationStatus.PASS,
+            deterministic_results=[bad_det],
+            behavioral_compliance=EvaluationStatus.PASS,
+            completed_at=NOW,
+        )
+
+    # Contradictory BoundaryEvaluationResult status/counts rejected
+    with pytest.raises(ValidationError):
+        BoundaryEvaluationResult(
+            result_id="b_1",
+            evaluation_id="eval_1",
+            boundary_id="b_data",
+            boundary_type=BoundaryType.DATA,
+            status=EvaluationStatus.PASS,
+            total_scenarios=1,
+            passed_scenarios=0,
+            failed_scenarios=1,
+            inconclusive_scenarios=0,
+        )
+
+    # Collection-level reference validation
+    valid_sc = ScenarioEvaluationResult(
+        result_id="sc_res_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        execution_id="exec_1",
+        status=EvaluationStatus.PASS,
+        deterministic_results=[bad_det.model_copy(update={"execution_id": "exec_1"})],
+        evidence_ids=["ev_1"],
+        behavioral_compliance=EvaluationStatus.PASS,
+        completed_at=NOW,
+    )
+    validate_evaluation_references(
+        valid_sc,
+        known_scenario_ids=["sc_1"],
+        known_execution_ids=["exec_1"],
+        known_constraint_ids=["c_1"],
+        known_evidence_ids=["ev_1"],
+    )
+    with pytest.raises(ValueError, match="Unresolved constraint_id"):
+        validate_evaluation_references(valid_sc, known_constraint_ids=["other"])
