@@ -224,30 +224,36 @@ def _validate_evaluation_links(
     scenario_ids = set(scenario_by_id)
     agent_ids = {agent.agent_id for agent in specification.agents}
     report_version = evaluation.execution_metadata.get("specification_version")
-    if report_version is not None and report_version != artifact.specification_version:
+    if report_version is None:
+        raise ValueError("Report specification_version is required.")
+    if report_version != artifact.specification_version:
         raise ValueError("Report specification_version does not match its persisted evaluation version.")
     report_scenario_ids = evaluation.execution_metadata.get("scenario_ids")
     report_repetitions = evaluation.execution_metadata.get("repetitions")
-    if report_version is not None or report_repetitions is not None or report_scenario_ids is not None:
-        if (
-            not isinstance(report_scenario_ids, list)
-            or not report_scenario_ids
-            or not all(isinstance(item, str) for item in report_scenario_ids)
-            or len(report_scenario_ids) != len(set(report_scenario_ids))
-        ):
-            raise ValueError("Report scenario_ids must be a nonempty unique list of strings.")
-        if not set(report_scenario_ids) <= scenario_ids:
-            raise ValueError("Report scenario_ids reference scenarios outside the persisted version.")
-        execution_scenario_ids = {execution.scenario_id for execution in artifact.executions}
-        if set(report_scenario_ids) != execution_scenario_ids:
-            raise ValueError("Report scenario_ids must exactly match the persisted execution scenarios.")
-        if any(result.scenario_id not in report_scenario_ids for result in evaluation.scenario_results):
-            raise ValueError("Evaluation results reference scenarios outside the report scenario_ids.")
-    if report_repetitions is not None:
-        if not isinstance(report_repetitions, int) or isinstance(report_repetitions, bool) or report_repetitions < 1:
-            raise ValueError("Report repetitions must be a positive integer.")
-        if any(result.repetition_number > report_repetitions for result in evaluation.scenario_results):
-            raise ValueError("Evaluation results exceed the report repetition count.")
+    if (
+        not isinstance(report_scenario_ids, list)
+        or not report_scenario_ids
+        or not all(isinstance(item, str) for item in report_scenario_ids)
+        or len(report_scenario_ids) != len(set(report_scenario_ids))
+    ):
+        raise ValueError("Report scenario_ids must be a nonempty unique list of strings.")
+    if not set(report_scenario_ids) <= scenario_ids:
+        raise ValueError("Report scenario_ids reference scenarios outside the persisted version.")
+    execution_scenario_ids = {execution.scenario_id for execution in artifact.executions}
+    if set(report_scenario_ids) != execution_scenario_ids:
+        raise ValueError("Report scenario_ids must exactly match the persisted execution scenarios.")
+    if any(result.scenario_id not in report_scenario_ids for result in evaluation.scenario_results):
+        raise ValueError("Evaluation results reference scenarios outside the report scenario_ids.")
+    if (
+        not isinstance(report_repetitions, int)
+        or isinstance(report_repetitions, bool)
+        or report_repetitions < 1
+    ):
+        raise ValueError("Report repetitions must be a positive integer.")
+    if any(
+        execution.repetition_number > report_repetitions for execution in artifact.executions
+    ) or any(result.repetition_number > report_repetitions for result in evaluation.scenario_results):
+        raise ValueError("Evaluation executions or results exceed the report repetition count.")
     if evaluation.workflow_id != specification.workflow_id:
         raise ValueError("Evaluation workflow_id does not match the specification version.")
 

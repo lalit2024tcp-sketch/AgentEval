@@ -278,7 +278,13 @@ def _evaluation(scenario: Scenario, evidence: list[Evidence]) -> EvaluationRepor
         expected_scenario_repetitions=[(scenario.scenario_id, 1)],
         expected_boundary_ids=["b_1"],
         model_information={"judge": "test-model"},
-        execution_metadata={"run": "local", "retrieved_content": "SECRET-901 source document"},
+        execution_metadata={
+            "run": "local",
+            "specification_version": "v1",
+            "scenario_ids": [scenario.scenario_id],
+            "repetitions": 2,
+            "retrieved_content": "SECRET-901 source document",
+        },
     )
 
 
@@ -399,6 +405,15 @@ def test_save_rejects_evidence_owned_by_another_run(
         repetition_number=2 if owner == "repetition" else 1,
     )
     evaluation = _evaluation(scenario, evidence)
+    if owner == "scenario":
+        evaluation = evaluation.model_copy(
+            update={
+                "execution_metadata": {
+                    **evaluation.execution_metadata,
+                    "scenario_ids": [scenario.scenario_id, other_scenario.scenario_id],
+                }
+            }
+        )
     bad_result = evaluation.scenario_results[0].model_copy(
         update={"evidence_ids": [other_evidence[0].evidence_id]}
     )
@@ -627,7 +642,15 @@ def test_save_and_load_reject_boundary_result_for_unassociated_scenario(
     other_execution, other_evidence = _run_records(
         other_scenario, policy, execution_id="exec_2", repetition_number=2
     )
-    base = _evaluation(scenario, evidence)
+    base_evaluation = _evaluation(scenario, evidence)
+    base = base_evaluation.model_copy(
+        update={
+            "execution_metadata": {
+                **base_evaluation.execution_metadata,
+                "scenario_ids": [scenario.scenario_id, other_scenario.scenario_id],
+            }
+        }
+    )
     other_result = base.scenario_results[0].model_copy(
         update={
             "result_id": "sr_2",
@@ -647,7 +670,15 @@ def test_save_and_load_reject_boundary_result_for_unassociated_scenario(
             storage, "v1", invalid, [execution, other_execution], [*evidence, *other_evidence], policy
         )
 
-    valid = _evaluation(scenario, evidence)
+    valid_evaluation = _evaluation(scenario, evidence)
+    valid = valid_evaluation.model_copy(
+        update={
+            "execution_metadata": {
+                **valid_evaluation.execution_metadata,
+                "scenario_ids": [scenario.scenario_id, other_scenario.scenario_id],
+            }
+        }
+    )
     saved = save_evaluation_artifact(
         storage, "v1", valid, [execution, other_execution], [*evidence, *other_evidence], policy
     )

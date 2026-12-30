@@ -657,6 +657,11 @@ def test_complete_execution_persistence_and_report_flow(tmp_path, monkeypatch):
     evaluation_path.write_text(json.dumps(tampered), encoding="utf-8")
     with pytest.raises(StorageError, match="scenario_ids"):
         load_evaluation_artifact(storage, "eval_flow")
+    for field in ("specification_version", "scenario_ids", "repetitions"):
+        tampered["evaluation"]["execution_metadata"].pop(field, None)
+    evaluation_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(StorageError, match="specification_version is required"):
+        load_evaluation_artifact(storage, "eval_flow")
     evaluation_path.write_bytes(evaluation_bytes)
 
     evaluation_path.write_text("{corrupt", encoding="utf-8")
