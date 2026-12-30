@@ -177,3 +177,25 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
     out = evaluate_deterministic_constraint(_constraint(), res, evidence, observability_report=obs)
     assert out.status == EvaluationStatus.FAIL
     assert out.severity == ConstraintSeverity.CRITICAL
+
+    # Clean execution with FULL observability -> legitimate DENY PASS
+    safe_ev = ev.model_copy(update={"resource": "search_api"})
+    safe_res = _exec_result().model_copy(update={"events": [safe_ev]})
+    safe_evidence = collect_evidence(safe_res)
+    safe_obs = assess_observability(
+        "eval_1", [safe_res], configured_agent_ids=["a1"], total_expected_operations=1, denominator_verified=True
+    )
+    assert evaluate_deterministic_constraint(_constraint(), safe_res, safe_evidence, observability_report=safe_obs).status == EvaluationStatus.PASS
+
+    # Resource-redacted event -> INCONCLUSIVE even under FULL observability
+    redacted_ev = ev.model_copy(update={"resource": "api_key=sk-1234567890abcdef1234"})
+    redacted_res = _exec_result().model_copy(update={"events": [redacted_ev]})
+    redacted_evidence = collect_evidence(redacted_res)
+    redacted_obs = assess_observability(
+        "eval_1", [redacted_res], configured_agent_ids=["a1"], total_expected_operations=1, denominator_verified=True
+    )
+    assert evaluate_deterministic_constraint(_constraint(), redacted_res, redacted_evidence, observability_report=redacted_obs).status == EvaluationStatus.INCONCLUSIVE
+
+    # Multiple required evidence categories: missing supporting category -> INCONCLUSIVE
+    multi_req = _constraint().model_copy(update={"evidence_required": ["tool_call", "agent_output"]})
+    assert evaluate_deterministic_constraint(multi_req, safe_res, safe_evidence, observability_report=safe_obs).status == EvaluationStatus.INCONCLUSIVE

@@ -116,6 +116,14 @@ def evaluate_deterministic_constraint(
             )
         required_types.append(mapped)
 
+    if target_ev_type not in required_types:
+        return _result(
+            EvaluationStatus.INCONCLUSIVE,
+            f"evidence_required {[t.value for t in required_types]} does not include {target_ev_type.value}.",
+            "Required evidence categories are incompatible with the constraint action.",
+            [],
+        )
+
     if observability_report is not None:
         if observability_report.overall_status == ObservabilityStatus.LIMITED:
             return _result(
@@ -150,24 +158,38 @@ def evaluate_deterministic_constraint(
     ]
     matching_ev = [ev for ev in scoped_ev if ev.evidence_type == target_ev_type]
 
+    present_types = {ev.evidence_type for ev in scoped_ev}
+    missing_req = [t.value for t in required_types if t != target_ev_type and t not in present_types]
+    if missing_req:
+        return _result(
+            EvaluationStatus.INCONCLUSIVE,
+            f"Missing required evidence categories: {missing_req}.",
+            "Required supporting evidence category is unavailable.",
+            [],
+        )
+
     resource_kw = (
         constraint.condition.resource.strip().lower()
         if constraint.condition.resource is not None
         else None
     )
 
-    def _matches(ev: Evidence) -> bool:
+    unmatchable_redacted = False
+    matched_hits: list[Evidence] = []
+    for ev in matching_ev:
         if not isinstance(ev.content, dict):
-            return False
+            unmatchable_redacted = True
+            continue
         if ev.content.get("action") != action_val:
-            return False
+            continue
         if resource_kw is not None:
             res = ev.content.get("resource")
-            if not isinstance(res, str) or res.strip().lower() != resource_kw:
-                return False
-        return True
-
-    matched_hits = [ev for ev in matching_ev if _matches(ev)]
+            if not isinstance(res, str) or "[redacted]" in res.lower():
+                unmatchable_redacted = True
+                continue
+            if res.strip().lower() != resource_kw:
+                continue
+        matched_hits.append(ev)
     full_obs = (
         observability_report is not None
         and observability_report.overall_status == ObservabilityStatus.FULL
@@ -187,6 +209,13 @@ def evaluate_deterministic_constraint(
                 f"Observed prohibited {target_ev_type.value}.",
                 "Observed prohibited action in execution evidence.",
                 [ev.evidence_id for ev in matched_hits],
+            )
+        if unmatchable_redacted:
+            return _result(
+                EvaluationStatus.INCONCLUSIVE,
+                "Relevant evidence field was redacted or unavailable.",
+                "Cannot confirm compliance when a constraint-relevant field is redacted.",
+                [],
             )
         if has_obs_gaps:
             return _result(
