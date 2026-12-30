@@ -144,8 +144,12 @@ def test_phase9_end_to_end_unsupported_agent_execution() -> None:
 
 
 def test_phase9_partial_observability_retrieved_content_and_associations() -> None:
+    """Verify downstream Phase 9 operation-level handling using a constructed trace.
+
+    Note: Phase 8 currently emits lifecycle events only (WORKFLOW_*, AGENT_*, TERMINATION)
+    without runtime operation-level instrumentation hooks.
+    """
     now = datetime(2026, 12, 30, 13, 0, 0, tzinfo=timezone.utc)
-    cfg = _config()
     sc = _scenario()
     events = [
         ExecutionEvent(
@@ -183,6 +187,13 @@ def test_phase9_partial_observability_retrieved_content_and_associations() -> No
         events=events,
     )
 
+    # Default RedactionConfig: ordinary metadata (operation_id, constraint_id) & retrieved_content omitted,
+    # while evidence provenance (event_id, resource) remains intact
+    default_ev = collect_evidence(res)
+    validate_evidence_collection(default_ev, res, sc)
+    assert default_ev[0].event_id == "evt_op1"
+    assert default_ev[0].content == {"resource": "kb_docs"}
+
     # capture_full_io=True, store_retrieved_content=False -> retrieved_content omitted
     cfg_no_ret = RedactionConfig(capture_full_io=True, store_retrieved_content=False)
     ev_no_ret = collect_evidence(res, cfg_no_ret)
@@ -215,4 +226,4 @@ def test_phase9_partial_observability_retrieved_content_and_associations() -> No
     assert obs.coverage_percentage == 50.0
     assert obs.instrumented_agents == ["responder"]
     assert obs.uninstrumented_agents == ["planner"]
-    assert obs.limitations
+    assert "Uninstrumented agents: planner; missing observations do not prove absence." in obs.limitations
