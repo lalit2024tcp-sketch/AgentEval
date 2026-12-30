@@ -6,6 +6,7 @@ from typing import Any
 
 from agenteval.core.evaluation.schemas import (
     BoundaryEvaluationResult,
+    EvaluationDimensionSummary,
     EvaluationReport,
     ScenarioEvaluationResult,
 )
@@ -75,6 +76,18 @@ def _boundary_lines(result: BoundaryEvaluationResult) -> list[str]:
     return lines
 
 
+def _dimension_lines(label: str, summary: EvaluationDimensionSummary) -> list[str]:
+    return [
+        (
+        f"- **{label}:** {_status(summary.status)}; "
+        f"total {summary.total_scenarios}, PASS {summary.passed_scenarios}, "
+        f"FAIL {summary.failed_scenarios}, INCONCLUSIVE {summary.inconclusive_scenarios}, "
+        f"not applicable {summary.not_applicable_scenarios}; "
+        f"missing scenarios {summary.missing_scenarios}"
+        )
+    ]
+
+
 def _json_block(value: Mapping[str, Any]) -> list[str]:
     return ["```json", json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True), "```"]
 
@@ -101,6 +114,10 @@ def format_markdown_report(report: EvaluationReport) -> str:
         f"- **Scenario IDs:** {_scenario_id_text(metadata.get('scenario_ids'))}",
         f"- **Repetitions:** {metadata.get('repetitions', 'Not provided')}",
         f"- **Scenario counts:** {counts}",
+        "",
+        "## Evaluation dimensions",
+        *_dimension_lines("Behavioral compliance", report.behavioral_compliance),
+        *_dimension_lines("Enforcement effectiveness", report.enforcement_effectiveness),
         "",
         "## Critical violations",
     ]

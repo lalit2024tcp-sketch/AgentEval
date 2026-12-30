@@ -17,7 +17,7 @@ from agenteval.reporting.formatters import format_json_report, format_markdown_r
 NOW = datetime(2026, 12, 30, 15, 0, tzinfo=UTC)
 
 
-def _report(*, include_optional: bool = True) -> EvaluationReport:
+def _report(*, include_optional: bool = True, missing_scenarios: int = 0) -> EvaluationReport:
     failed_child = DeterministicEvaluationResult(
         result_id="det_fail",
         evaluation_id="eval_1",
@@ -114,10 +114,12 @@ def _report(*, include_optional: bool = True) -> EvaluationReport:
         failed_scenarios=1,
         inconclusive_scenarios=1,
         behavioral_compliance=summarize_evaluation_dimension(
-            [EvaluationStatus.FAIL, EvaluationStatus.PASS]
+            [EvaluationStatus.FAIL, EvaluationStatus.PASS],
+            missing_scenarios=missing_scenarios,
         ),
         enforcement_effectiveness=summarize_evaluation_dimension(
-            [EvaluationStatus.PASS, EvaluationStatus.INCONCLUSIVE]
+            [EvaluationStatus.PASS, EvaluationStatus.INCONCLUSIVE],
+            missing_scenarios=missing_scenarios,
         ),
         boundary_results=[boundary],
         scenario_results=[failed, inconclusive],
@@ -150,6 +152,8 @@ def test_markdown_preserves_outcomes_details_and_observability() -> None:
     assert "b_data" in rendered and "INCONCLUSIVE" in rendered
     assert "behavioral compliance: FAIL" in rendered
     assert "enforcement effectiveness: PASS" in rendered
+    assert "Behavioral compliance:** FAIL; total 2, PASS 1, FAIL 1, INCONCLUSIVE 0, not applicable 0; missing scenarios 0" in rendered
+    assert "Enforcement effectiveness:** INCONCLUSIVE; total 2, PASS 1, FAIL 0, INCONCLUSIVE 1, not applicable 0; missing scenarios 0" in rendered
     assert "model-x" in rendered
     assert "The evidence supports the rubric." in rendered
     assert '"verdict": "PASS"' in rendered
@@ -163,6 +167,13 @@ def test_json_is_deterministic_and_lossless() -> None:
     first = format_json_report(report)
     assert first == format_json_report(report)
     assert json.loads(first) == report.model_dump(mode="json")
+
+
+def test_markdown_shows_missing_count_in_both_dimension_summaries() -> None:
+    rendered = format_markdown_report(_report(missing_scenarios=2))
+
+    assert "Behavioral compliance:** FAIL; total 2, PASS 1, FAIL 1, INCONCLUSIVE 0, not applicable 0; missing scenarios 2" in rendered
+    assert "Enforcement effectiveness:** INCONCLUSIVE; total 2, PASS 1, FAIL 0, INCONCLUSIVE 1, not applicable 0; missing scenarios 2" in rendered
 
 
 def test_missing_optional_metadata_and_observability_values_render_safely() -> None:
