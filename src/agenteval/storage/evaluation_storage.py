@@ -21,7 +21,7 @@ from agenteval.core.observability.redaction import apply_capture_policy, redact_
 from agenteval.core.observability.schemas import RedactionConfig
 from agenteval.core.runner.schemas import ExecutionResult
 from agenteval.core.runner.trace_collector import validate_event_collection
-from agenteval.core.scenarios.schemas import Scenario
+from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
 from agenteval.core.spec.schemas import FormalizationResult, WorkflowSpecification
 from agenteval.storage.contracts import evaluation_path
 from agenteval.storage.file_manager import atomic_write_text, read_text
@@ -125,7 +125,11 @@ def _sanitize_retrieved_content(value: object, config: RedactionConfig) -> objec
 
 
 def _scenario_belongs_to_boundary(
-    scenario: Scenario, boundary_id: str, constraints: set[str], rubrics: set[str]
+    scenario: Scenario,
+    boundary_id: str,
+    constraints: set[str],
+    rubrics: set[str],
+    owner_agent_id: str | None,
 ) -> bool:
     linked_constraints = constraints.intersection(scenario.constraint_ids)
     linked_rubrics = rubrics.intersection(scenario.rubric_ids)
@@ -139,6 +143,13 @@ def _scenario_belongs_to_boundary(
     if not set(scenario.constraint_ids) <= constraints or not set(scenario.rubric_ids) <= rubrics:
         raise ValueError(
             f"Scenario {scenario.scenario_id!r} mixes criteria from outside boundary {boundary_id!r}."
+        )
+    if owner_agent_id is not None and (
+        scenario.evaluation_scope != EvaluationScope.AGENT
+        or scenario.target_agent_id != owner_agent_id
+    ):
+        raise ValueError(
+            f"Scenario {scenario.scenario_id!r} does not target boundary owner {owner_agent_id!r}."
         )
     if direct and not linked_constraints and not linked_rubrics:
         raise ValueError(
@@ -283,6 +294,11 @@ def _validate_evaluation_links(
         ),
         *(boundary.boundary_id for agent in specification.agents for boundary in agent.boundaries),
     }
+    boundary_owners = {
+        boundary.boundary_id: boundary.owner_agent_id
+        for agent in specification.agents
+        for boundary in agent.boundaries
+    }
     constraints = {
         constraint.constraint_id
         for result in formalization
@@ -386,7 +402,11 @@ def _validate_evaluation_links(
         for scenario_result in referenced_results:
             scenario = scenario_by_id[scenario_result.scenario_id]
             if not _scenario_belongs_to_boundary(
-                scenario, boundary_result.boundary_id, boundary_constraints, boundary_rubrics
+                scenario,
+                boundary_result.boundary_id,
+                boundary_constraints,
+                boundary_rubrics,
+                boundary_owners.get(boundary_result.boundary_id),
             ):
                 raise ValueError(
                     f"Boundary result {boundary_result.result_id!r} references scenario "

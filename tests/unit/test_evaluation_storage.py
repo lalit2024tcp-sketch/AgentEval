@@ -681,6 +681,55 @@ def test_boundary_association_can_be_inferred_from_linked_criteria(tmp_path: Pat
 
 
 @pytest.mark.parametrize("during_load", [False, True])
+@pytest.mark.parametrize("wrong_scope", [False, True])
+def test_agent_boundary_rejects_scenario_targeting_another_agent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    during_load: bool,
+    wrong_scope: bool,
+) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage, scenario_boundary_id=None)
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+    evaluation = _evaluation(scenario, evidence)
+    approved = load_approved_scenarios(storage, "v1")
+    invalid_scenario = approved[0].model_copy(
+        update=(
+            {"evaluation_scope": EvaluationScope.WORKFLOW, "target_agent_id": None}
+            if wrong_scope
+            else {"target_agent_id": "agent_2"}
+        )
+    )
+    scenarios_with_wrong_owner = [invalid_scenario, *approved[1:]]
+
+    if during_load:
+        save_evaluation_artifact(storage, "v1", evaluation, [execution], evidence, policy)
+        monkeypatch.setattr(
+            "agenteval.storage.evaluation_storage.load_approved_scenarios",
+            lambda *_args: scenarios_with_wrong_owner,
+        )
+        with pytest.raises(StorageError, match="does not target boundary owner"):
+            load_evaluation_artifact(storage, "eval_1")
+    else:
+        invalid_execution, invalid_evidence = _run_records(invalid_scenario, policy)
+        invalid_evaluation = _evaluation(invalid_scenario, invalid_evidence)
+        monkeypatch.setattr(
+            "agenteval.storage.evaluation_storage.load_approved_scenarios",
+            lambda *_args: scenarios_with_wrong_owner,
+        )
+        with pytest.raises(StorageError, match="does not target boundary owner"):
+            save_evaluation_artifact(
+                storage,
+                "v1",
+                invalid_evaluation,
+                [invalid_execution],
+                invalid_evidence,
+                policy,
+            )
+
+
+@pytest.mark.parametrize("during_load", [False, True])
 def test_boundary_nested_result_must_match_authoritative_scenario_child(
     tmp_path: Path, during_load: bool
 ) -> None:
