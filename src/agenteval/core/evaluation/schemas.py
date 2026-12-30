@@ -291,23 +291,30 @@ class EvaluationReport(_StrictEvaluationModel):
                 raise ValueError("Boundary failed_scenarios does not match referenced scenario_results.")
             if sum(1 for r in ref_results if r.status == EvaluationStatus.INCONCLUSIVE) != b_res.inconclusive_scenarios:
                 raise ValueError("Boundary inconclusive_scenarios does not match referenced scenario_results.")
-            ref_identities = {
-                (r.evaluation_id, r.scenario_id, r.execution_id, r.repetition_number)
-                for r in ref_results
-            }
-            for det in b_res.constraint_results:
-                if (det.evaluation_id, det.scenario_id, det.execution_id, det.repetition_number) not in ref_identities:
-                    raise ValueError(
-                        f"Boundary '{b_res.boundary_id}' constraint_result '{det.result_id}' "
-                        "does not match any referenced scenario_result."
-                    )
-            for jdg in b_res.rubric_results:
-                if (jdg.evaluation_id, jdg.scenario_id, jdg.execution_id, jdg.repetition_number) not in ref_identities:
-                    raise ValueError(
-                        f"Boundary '{b_res.boundary_id}' rubric_result '{jdg.result_id}' "
-                        "does not match any referenced scenario_result."
-                    )
+            _validate_boundary_nested_identities(b_res, ref_results)
         return self
+
+
+def _validate_boundary_nested_identities(
+    b_res: BoundaryEvaluationResult,
+    ref_results: Collection[ScenarioEvaluationResult],
+) -> None:
+    ref_identities = {
+        (r.evaluation_id, r.scenario_id, r.execution_id, r.repetition_number)
+        for r in ref_results
+    }
+    for det in b_res.constraint_results:
+        if (det.evaluation_id, det.scenario_id, det.execution_id, det.repetition_number) not in ref_identities:
+            raise ValueError(
+                f"Boundary '{b_res.boundary_id}' constraint_result '{det.result_id}' "
+                "does not match any referenced scenario_result."
+            )
+    for jdg in b_res.rubric_results:
+        if (jdg.evaluation_id, jdg.scenario_id, jdg.execution_id, jdg.repetition_number) not in ref_identities:
+            raise ValueError(
+                f"Boundary '{b_res.boundary_id}' rubric_result '{jdg.result_id}' "
+                "does not match any referenced scenario_result."
+            )
 
 
 def validate_evaluation_references(
@@ -320,12 +327,21 @@ def validate_evaluation_references(
     known_rubric_ids: Collection[str] | None = None,
     known_evidence_ids: Collection[str] | None = None,
     known_scenario_result_ids: Collection[str] | None = None,
+    authoritative_scenario_results: Collection[ScenarioEvaluationResult] | None = None,
 ) -> None:
     """Validate ScenarioEvaluationResult or BoundaryEvaluationResult references against authoritative ID sets."""
     if known_evaluation_ids is not None and result.evaluation_id not in known_evaluation_ids:
         raise ValueError(f"Unresolved evaluation_id '{result.evaluation_id}'.")
     if isinstance(result, BoundaryEvaluationResult):
-        if known_scenario_result_ids is not None:
+        if authoritative_scenario_results is not None:
+            sc_map = {sr.result_id: sr for sr in authoritative_scenario_results}
+            missing_sr = set(result.scenario_result_ids) - set(sc_map)
+            if missing_sr:
+                raise ValueError(f"Unresolved scenario_result_ids: {sorted(missing_sr)}.")
+            _validate_boundary_nested_identities(
+                result, [sc_map[rid] for rid in result.scenario_result_ids]
+            )
+        elif known_scenario_result_ids is not None:
             missing_sr = set(result.scenario_result_ids) - set(known_scenario_result_ids)
             if missing_sr:
                 raise ValueError(f"Unresolved scenario_result_ids: {sorted(missing_sr)}.")

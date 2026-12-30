@@ -335,3 +335,8 @@ def test_evaluation_schema_validation_errors() -> None:
         validate_evaluation_references(b_ref, known_scenario_result_ids=["other_sr"])
     with pytest.raises(ValueError, match="Unresolved boundary deterministic scenario_id"):
         validate_evaluation_references(b_ref, known_scenario_ids=["other_sc"])
+    with pytest.raises(ValueError, match="does not match any referenced scenario_result"):
+        validate_evaluation_references(
+            b_ref,
+            authoritative_scenario_results=[inherited.model_copy(update={"result_id": "sc_res_inh", "repetition_number": 2})],
+        )
