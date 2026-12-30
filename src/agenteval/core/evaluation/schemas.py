@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from agenteval.core.observability.schemas import ObservabilityReport
 from agenteval.core.runner.schemas import _require_utc_datetime
-from agenteval.core.spec.schemas import BoundaryType, NonEmptyStr
+from agenteval.core.spec.schemas import BoundaryType, ConstraintSeverity, NonEmptyStr
 
 
 class EvaluationStatus(StrEnum):
@@ -65,6 +65,7 @@ class DeterministicEvaluationResult(_StrictEvaluationModel):
     scenario_id: NonEmptyStr
     repetition_number: int = Field(default=1, ge=1)
     status: EvaluationStatus
+    severity: ConstraintSeverity | None = None
     rule_checked: NonEmptyStr
     expected_condition: NonEmptyStr
     actual_condition: NonEmptyStr

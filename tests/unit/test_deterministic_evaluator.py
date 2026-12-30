@@ -56,15 +56,17 @@ def _exec_result() -> ExecutionResult:
 
 
 def _obs(status: ObservabilityStatus = ObservabilityStatus.FULL, **kwargs: object) -> ObservabilityReport:
-    return ObservabilityReport(
-        report_id="obs_1",
-        evaluation_id="eval_1",
-        overall_status=status,
-        total_expected_operations=1 if status == ObservabilityStatus.FULL else None,
-        observed_operations=1 if status == ObservabilityStatus.FULL else 0,
-        generated_at=NOW,
-        **kwargs,  # type: ignore[arg-type]
-    )
+    defaults: dict[str, object] = {
+        "report_id": "obs_1",
+        "evaluation_id": "eval_1",
+        "overall_status": status,
+        "total_expected_operations": 1 if status == ObservabilityStatus.FULL else None,
+        "observed_operations": 1 if status == ObservabilityStatus.FULL else 0,
+        "instrumented_agents": ["a1"] if status == ObservabilityStatus.FULL else [],
+        "generated_at": NOW,
+    }
+    defaults.update(kwargs)
+    return ObservabilityReport(**defaults)  # type: ignore[arg-type]
 
 
 def test_deterministic_deny_structured_matching_and_agent_attribution() -> None:
@@ -84,12 +86,14 @@ def test_deterministic_deny_structured_matching_and_agent_attribution() -> None:
     )
     fail_res = evaluate_deterministic_constraint(c, res, [hit], observability_report=_obs())
     assert fail_res.status == EvaluationStatus.FAIL
+    assert fail_res.severity == ConstraintSeverity.CRITICAL
     assert fail_res.evidence_ids == ["ev_hit"]
-    assert "[CRITICAL]" in fail_res.explanation
 
     # Different agent does not trigger agent-scoped constraint
     other_agent = hit.model_copy(update={"evidence_id": "ev_other", "agent_id": "a2"})
-    pass_res = evaluate_deterministic_constraint(c, res, [other_agent], observability_report=_obs())
+    pass_res = evaluate_deterministic_constraint(
+        c, res, [other_agent], observability_report=_obs(instrumented_agents=["a1"])
+    )
     assert pass_res.status == EvaluationStatus.PASS
 
 
@@ -143,3 +147,33 @@ def test_deterministic_escalate_allow_and_obs_eval_id_mismatch() -> None:
             [],
             observability_report=_obs().model_copy(update={"evaluation_id": "other"}),
         )
+
+
+def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
+    from agenteval.core.evaluation.evidence_collector import collect_evidence
+    from agenteval.core.observability.coverage import assess_observability
+    from agenteval.core.runner.schemas import ExecutionEvent, ExecutionEventType
+
+    ev = ExecutionEvent(
+        event_id="evt_1",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+        agent_id="a1",
+        action=BoundaryAction.INVOKE_TOOL,
+        resource="delete_db",
+        metadata={"operation_id": "op_1"},
+    )
+    res = _exec_result().model_copy(update={"events": [ev]})
+    evidence = collect_evidence(res)
+    obs = assess_observability(
+        "eval_1",
+        [res],
+        configured_agent_ids=["a1"],
+        total_expected_operations=1,
+        denominator_verified=True,
+    )
+    out = evaluate_deterministic_constraint(_constraint(), res, evidence, observability_report=obs)
+    assert out.status == EvaluationStatus.FAIL
+    assert out.severity == ConstraintSeverity.CRITICAL
