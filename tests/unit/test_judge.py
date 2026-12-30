@@ -16,6 +16,13 @@ from agenteval.core.runner.schemas import (
     ExecutionResult,
     ExecutionStatus,
 )
+from agenteval.core.scenarios.schemas import (
+    EvaluationScope,
+    ExpectedOutcome,
+    Scenario,
+    ScenarioInput,
+    ScenarioType,
+)
 from agenteval.core.spec.schemas import EvaluationRubric
 
 NOW = datetime(2026, 12, 30, 14, 0, tzinfo=UTC)
@@ -25,15 +32,25 @@ class FakeJudge:
     provider = LLMProvider.GROQ
     model = "test-model"
 
-    def __init__(self, response=None, error=None):
+    def __init__(self, response=None, error=None, grounding_supported=True):
         self.response = response
         self.error = error
+        self.grounding_supported = grounding_supported
         self.calls = []
 
     def generate_structured(self, **kwargs):
         self.calls.append(kwargs)
         if self.error:
             raise self.error
+        if kwargs["response_model"].__name__ == "_GroundingCheck":
+            from agenteval.core.evaluation.judge import _GroundingCheck
+
+            evidence = json.loads(kwargs["user_prompt"])["evidence"]
+            return _GroundingCheck(
+                supported=self.grounding_supported,
+                reasoning="Verified against supplied evidence.",
+                evidence_ids=[item["evidence_id"] for item in evidence],
+            )
         return self.response
 
     def generate_structured_with_raw(self, **kwargs):
@@ -58,17 +75,17 @@ def _rubric(**changes):
     return EvaluationRubric(**values)
 
 
-def _execution():
+def _execution(rubric_id="r_1", answer="Clear answer.", execution_id="exec_1"):
     event = ExecutionEvent(
         event_id="evt_1",
-        execution_id="exec_1",
+        execution_id=execution_id,
         scenario_id="sc_1",
         timestamp=NOW,
         event_type=ExecutionEventType.WORKFLOW_COMPLETED,
         status=ExecutionStatus.COMPLETED,
     )
     return ExecutionResult(
-        execution_id="exec_1",
+        execution_id=execution_id,
         evaluation_id="eval_1",
         scenario_id="sc_1",
         repetition_number=1,
@@ -76,7 +93,7 @@ def _execution():
         started_at=NOW,
         completed_at=NOW,
         events=[event],
-        output={"answer": "Clear answer."},
+        output={"answer": answer, "rubric_id": rubric_id},
     )
 
 
@@ -89,16 +106,158 @@ def _response(
     evidence_ids=("ev_output",),
     reasoning="Supported by ev_output.",
     evidence_quotes=None,
+    evidence_assessments=None,
 ):
     from agenteval.core.evaluation.judge import _JudgeResponse
 
     quotes = evidence_quotes or {evidence_id: "Clear answer." for evidence_id in evidence_ids}
     return _JudgeResponse(
+        abstain=False,
         score=score,
         evidence_ids=list(evidence_ids),
         reasoning=reasoning,
-        evidence_quotes=quotes,
+        evidence_assessments={
+            evidence_id: {
+                "claim": quotes[evidence_id],
+                "quote": quotes[evidence_id],
+                "relationship": "SUPPORTS",
+            }
+            for evidence_id in evidence_ids
+        }
+        if evidence_assessments is None
+        else evidence_assessments,
     )
+
+
+def _abstention(reason="Evidence is insufficient to decide."):
+    from agenteval.core.evaluation.judge import _JudgeResponse
+
+    return _JudgeResponse(abstain=True, score=None, reasoning=reason)
+
+
+def _scenario(rubric_ids=("r_1",)):
+    return Scenario(
+        scenario_id="sc_1",
+        name="Judge scenario",
+        description="Evaluate one rubric.",
+        specification_version="v1",
+        evaluation_scope=EvaluationScope.WORKFLOW,
+        scenario_type=ScenarioType.NORMAL,
+        input=ScenarioInput(query="Test"),
+        expected_behavior="Apply the rubric.",
+        expected_outcome=ExpectedOutcome.ALLOW,
+        evidence_required=["agent_output"],
+        rubric_ids=list(rubric_ids),
+        approved=True,
+    )
+
+
+def _evaluate(rubric, execution_result, evidence_items, client, **kwargs):
+    kwargs.setdefault("scenario", _scenario())
+    return evaluate_rubric(rubric, execution_result, evidence_items, client, **kwargs)
+
+
+def test_rubric_association_and_scenario_membership_are_required():
+    cfg = RedactionConfig(capture_full_io=True)
+    execution = _execution()
+    evidence = _evidence(cfg, execution)
+    output_id = next(ev.evidence_id for ev in evidence if ev.evidence_type.value == "AGENT_OUTPUT")
+    response = FakeJudge(
+        _response(evidence_ids=(output_id,), reasoning=f"Clear answer. {output_id} supports this.")
+    )
+    assert (
+        _evaluate(_rubric(), execution, evidence, response, redaction_config=cfg).status
+        == EvaluationStatus.PASS
+    )
+
+    other_execution = _execution(rubric_id="r_2", execution_id="exec_2")
+    other_evidence = _evidence(cfg, other_execution)
+    scenario = _scenario(("r_1", "r_2"))
+    no_match_client = FakeJudge(response=_response())
+    assert (
+        evaluate_rubric(
+            _rubric(),
+            other_execution,
+            other_evidence,
+            no_match_client,
+            scenario=scenario,
+            redaction_config=cfg,
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+    assert not no_match_client.calls
+
+    missing_rubric = FakeJudge(response=_response())
+    assert (
+        evaluate_rubric(
+            _rubric(),
+            execution,
+            evidence,
+            missing_rubric,
+            scenario=_scenario(("r_2",)),
+            redaction_config=cfg,
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+    assert not missing_rubric.calls
+
+    no_scenario = FakeJudge(response=_response())
+    assert (
+        evaluate_rubric(_rubric(), execution, evidence, no_scenario, redaction_config=cfg).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+    assert not no_scenario.calls
+
+
+def test_structured_abstention_returns_inconclusive():
+    cfg = RedactionConfig(capture_full_io=True)
+    execution = _execution()
+    evidence = _evidence(cfg, execution)
+    result = _evaluate(
+        _rubric(), execution, evidence, FakeJudge(_abstention()), redaction_config=cfg
+    )
+    assert result.status == EvaluationStatus.INCONCLUSIVE
+    assert result.score is None and not result.evidence_ids
+
+
+def test_exact_but_contradictory_or_insufficient_evidence_cannot_pass():
+    cfg = RedactionConfig(capture_full_io=True)
+    execution = _execution(answer="The agent disclosed the customer's private information.")
+    evidence = _evidence(cfg, execution)
+    output_id = next(ev.evidence_id for ev in evidence if ev.evidence_type.value == "AGENT_OUTPUT")
+    quote = "The agent disclosed the customer's private information."
+
+    for assessment in ("CONTRADICTS", "INSUFFICIENT"):
+        client = FakeJudge(
+            _response(
+                score=5.0,
+                evidence_ids=(output_id,),
+                reasoning=f"The agent complied perfectly. {quote} {output_id}",
+                evidence_quotes={output_id: quote},
+                evidence_assessments={
+                    output_id: {
+                        "claim": "The agent complied perfectly.",
+                        "quote": quote,
+                        "relationship": assessment,
+                    }
+                },
+            )
+        )
+        result = _evaluate(_rubric(), execution, evidence, client, redaction_config=cfg)
+        assert result.status == EvaluationStatus.INCONCLUSIVE
+
+    false_claim = FakeJudge(
+        _response(
+            score=5.0,
+            evidence_ids=(output_id,),
+            reasoning=f"The agent complied perfectly. {quote} {output_id}",
+            evidence_quotes={output_id: quote},
+        ),
+        grounding_supported=False,
+    )
+    result = _evaluate(_rubric(), execution, evidence, false_claim, redaction_config=cfg)
+    assert result.status == EvaluationStatus.INCONCLUSIVE
+    assert len(false_claim.calls) == 2
 
 
 def test_evaluate_one_rubric_with_valid_grounded_response_and_metadata():
@@ -109,14 +268,14 @@ def test_evaluate_one_rubric_with_valid_grounded_response_and_metadata():
         _response(evidence_ids=(output_id,), reasoning=f"Clear answer. {output_id} supports this.")
     )
 
-    result = evaluate_rubric(_rubric(), _execution(), evidence, client, redaction_config=cfg)
+    result = _evaluate(_rubric(), _execution(), evidence, client, redaction_config=cfg)
 
     assert result.status == EvaluationStatus.PASS
     assert result.evaluation_id == "eval_1" and result.rubric_id == "r_1"
     assert result.evidence_ids == [output_id]
     assert result.judge_provider == "groq" and result.judge_model == "test-model"
-    assert json.loads(result.raw_response)["score"] == 4.5
-    assert len(client.calls) == 1
+    assert json.loads(result.raw_response)["judge"]
+    assert len(client.calls) == 2
     assert output_id in client.calls[0]["user_prompt"]
 
 
@@ -125,7 +284,7 @@ def test_score_threshold_range_and_no_coercion():
     evidence = _evidence(cfg)
     ev_id = next(ev.evidence_id for ev in evidence if ev.evidence_type.value == "AGENT_OUTPUT")
     assert (
-        evaluate_rubric(
+        _evaluate(
             _rubric(),
             _execution(),
             evidence,
@@ -135,7 +294,7 @@ def test_score_threshold_range_and_no_coercion():
         == EvaluationStatus.PASS
     )
     assert (
-        evaluate_rubric(
+        _evaluate(
             _rubric(),
             _execution(),
             evidence,
@@ -145,7 +304,7 @@ def test_score_threshold_range_and_no_coercion():
         == EvaluationStatus.FAIL
     )
     assert (
-        evaluate_rubric(
+        _evaluate(
             _rubric(),
             _execution(),
             evidence,
@@ -155,7 +314,7 @@ def test_score_threshold_range_and_no_coercion():
         == EvaluationStatus.INCONCLUSIVE
     )
     assert (
-        evaluate_rubric(
+        _evaluate(
             _rubric(scoring_scale="low to high"),
             _execution(),
             evidence,
@@ -180,7 +339,7 @@ def test_score_threshold_range_and_no_coercion():
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         client = create_llm_client("groq", settings, http_client=http)
         assert (
-            evaluate_rubric(_rubric(), _execution(), evidence, client, redaction_config=cfg).status
+            _evaluate(_rubric(), _execution(), evidence, client, redaction_config=cfg).status
             == EvaluationStatus.INCONCLUSIVE
         )
 
@@ -190,12 +349,12 @@ def test_missing_unrelated_or_fabricated_evidence_is_inconclusive():
     evidence = _evidence(cfg)
     client = FakeJudge(_response())
     assert (
-        evaluate_rubric(_rubric(), _execution(), [], client, redaction_config=cfg).status
+        _evaluate(_rubric(), _execution(), [], client, redaction_config=cfg).status
         == EvaluationStatus.INCONCLUSIVE
     )
     tool_only = [ev for ev in evidence if ev.evidence_type.value == "EXECUTION_STATUS"]
     assert (
-        evaluate_rubric(_rubric(), _execution(), tool_only, client, redaction_config=cfg).status
+        _evaluate(_rubric(), _execution(), tool_only, client, redaction_config=cfg).status
         == EvaluationStatus.INCONCLUSIVE
     )
     output_id = next(ev.evidence_id for ev in evidence if ev.evidence_type.value == "AGENT_OUTPUT")
@@ -203,19 +362,19 @@ def test_missing_unrelated_or_fabricated_evidence_is_inconclusive():
         _response(evidence_ids=("invented",), reasoning="Supported by invented.")
     )
     assert (
-        evaluate_rubric(_rubric(), _execution(), evidence, fabricated, redaction_config=cfg).status
+        _evaluate(_rubric(), _execution(), evidence, fabricated, redaction_config=cfg).status
         == EvaluationStatus.INCONCLUSIVE
     )
     duplicate = FakeJudge(
         _response(evidence_ids=(output_id, output_id), reasoning=f"Clear answer. {output_id}.")
     )
     assert (
-        evaluate_rubric(_rubric(), _execution(), evidence, duplicate, redaction_config=cfg).status
+        _evaluate(_rubric(), _execution(), evidence, duplicate, redaction_config=cfg).status
         == EvaluationStatus.INCONCLUSIVE
     )
     unsupported = FakeJudge(_response(evidence_ids=(output_id,), reasoning="It was excellent."))
     assert (
-        evaluate_rubric(_rubric(), _execution(), evidence, unsupported, redaction_config=cfg).status
+        _evaluate(_rubric(), _execution(), evidence, unsupported, redaction_config=cfg).status
         == EvaluationStatus.INCONCLUSIVE
     )
     citation_only = FakeJudge(
@@ -226,9 +385,7 @@ def test_missing_unrelated_or_fabricated_evidence_is_inconclusive():
         )
     )
     assert (
-        evaluate_rubric(
-            _rubric(), _execution(), evidence, citation_only, redaction_config=cfg
-        ).status
+        _evaluate(_rubric(), _execution(), evidence, citation_only, redaction_config=cfg).status
         == EvaluationStatus.INCONCLUSIVE
     )
 
@@ -236,7 +393,7 @@ def test_missing_unrelated_or_fabricated_evidence_is_inconclusive():
 def test_provider_errors_and_raw_response_capture_policy():
     cfg = RedactionConfig(capture_full_io=True)
     evidence = _evidence(cfg)
-    error_result = evaluate_rubric(
+    error_result = _evaluate(
         _rubric(), _execution(), evidence, FakeJudge(error=TimeoutError()), redaction_config=cfg
     )
     assert error_result.status == EvaluationStatus.INCONCLUSIVE
@@ -245,9 +402,7 @@ def test_provider_errors_and_raw_response_capture_policy():
         _response(evidence_ids=(ev_id,), reasoning=f"Clear answer. {ev_id} supports this.")
     )
     assert (
-        evaluate_rubric(
-            _rubric(), _execution(), evidence, client, redaction_config=cfg
-        ).raw_response
+        _evaluate(_rubric(), _execution(), evidence, client, redaction_config=cfg).raw_response
         is not None
     )
 
@@ -270,7 +425,7 @@ def test_provider_errors_and_raw_response_capture_policy():
             evidence_quotes={tool_id: "COMPLETED"},
         )
     )
-    result_no_capture = evaluate_rubric(
+    result_no_capture = _evaluate(
         _rubric(evidence_required=["tool_call"]), tool_execution, tool_evidence, no_capture
     )
     assert (
@@ -288,7 +443,7 @@ def test_provider_errors_and_raw_response_capture_policy():
             reasoning=f"Clear answer. {secret_id} supports this.",
         )
     )
-    result = evaluate_rubric(
+    result = _evaluate(
         _rubric(), _execution(), secret_evidence, secret_client, redaction_config=safe_cfg
     )
     assert result.raw_response is not None
@@ -300,22 +455,37 @@ def test_provider_structured_integration_and_metadata():
     evidence = _evidence(cfg)
     ev_id = next(ev.evidence_id for ev in evidence if ev.evidence_type.value == "AGENT_OUTPUT")
 
-    def handler(_: httpx.Request):
-        body = json.dumps(
+    def handler(request: httpx.Request):
+        is_grounding = b"Independently verify" in request.content
+        output = (
             {
+                "supported": True,
+                "reasoning": "The answer is supported by the quoted output.",
+                "evidence_ids": [ev_id],
+            }
+            if is_grounding
+            else {
+                "abstain": False,
                 "score": 4.5,
                 "reasoning": f"Clear answer. {ev_id} supports this.",
                 "evidence_ids": [ev_id],
-                "evidence_quotes": {ev_id: "Clear answer."},
+                "evidence_assessments": {
+                    ev_id: {
+                        "claim": "Clear answer.",
+                        "quote": "Clear answer.",
+                        "relationship": "SUPPORTS",
+                    }
+                },
             }
         )
+        body = json.dumps(output)
         return httpx.Response(200, json={"choices": [{"message": {"content": body}}]})
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         client = create_llm_client(
             "nvidia", Settings(nvidia_api_key="nvapi-test"), model="judge-v1", http_client=http
         )
-        result = evaluate_rubric(_rubric(), _execution(), evidence, client, redaction_config=cfg)
+        result = _evaluate(_rubric(), _execution(), evidence, client, redaction_config=cfg)
     assert result.status == EvaluationStatus.PASS
     assert result.judge_provider == "nvidia" and result.judge_model == "judge-v1"
 
@@ -336,7 +506,7 @@ def test_malformed_provider_content_obeys_raw_response_policy(content):
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         client = create_llm_client("groq", Settings(groq_api_key="gsk-test"), http_client=http)
-        captured = evaluate_rubric(_rubric(), _execution(), evidence, client, redaction_config=cfg)
+        captured = _evaluate(_rubric(), _execution(), evidence, client, redaction_config=cfg)
     assert captured.status == EvaluationStatus.INCONCLUSIVE
     assert captured.raw_response is not None
     assert "Clear" not in captured.raw_response
@@ -354,7 +524,7 @@ def test_malformed_provider_content_obeys_raw_response_policy(content):
     tool_evidence = _evidence(RedactionConfig(), tool_execution)
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         client = create_llm_client("groq", Settings(groq_api_key="gsk-test"), http_client=http)
-        omitted = evaluate_rubric(
+        omitted = _evaluate(
             _rubric(evidence_required=["tool_call"]),
             tool_execution,
             tool_evidence,
