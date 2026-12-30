@@ -215,3 +215,54 @@ def test_evaluation_schema_validation_errors() -> None:
     )
     with pytest.raises(ValueError, match="Unresolved constraint_id"):
         validate_evaluation_references(valid_sc, known_constraint_ids=["other"])
+
+    # Score/status consistency: INCONCLUSIVE cannot have score; PASS cannot have score < threshold
+    with pytest.raises(ValidationError):
+        LLMJudgeResult(
+            result_id="jdg_inc",
+            rubric_id="r_1",
+            execution_id="exec_1",
+            scenario_id="sc_1",
+            status=EvaluationStatus.INCONCLUSIVE,
+            score=3.0,
+            passing_threshold=4.0,
+            evaluation_reasoning="Inconclusive.",
+            judge_model="gpt-4o-mini",
+        )
+    with pytest.raises(ValidationError):
+        LLMJudgeResult(
+            result_id="jdg_low",
+            rubric_id="r_1",
+            execution_id="exec_1",
+            scenario_id="sc_1",
+            status=EvaluationStatus.PASS,
+            score=3.5,
+            passing_threshold=4.0,
+            evaluation_reasoning="Below threshold.",
+            judge_model="gpt-4o-mini",
+        )
+
+    # Cross-collection duplicate result_id rejected
+    dup_jdg = LLMJudgeResult(
+        result_id="det_1",
+        rubric_id="r_1",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        status=EvaluationStatus.PASS,
+        score=4.5,
+        passing_threshold=4.0,
+        evaluation_reasoning="ok",
+        judge_model="gpt-4o-mini",
+    )
+    with pytest.raises(ValidationError):
+        ScenarioEvaluationResult(
+            result_id="sc_res_dup",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            execution_id="exec_1",
+            status=EvaluationStatus.PASS,
+            deterministic_results=[bad_det.model_copy(update={"execution_id": "exec_1"})],
+            judge_results=[dup_jdg],
+            behavioral_compliance=EvaluationStatus.PASS,
+            completed_at=NOW,
+        )
