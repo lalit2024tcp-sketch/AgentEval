@@ -169,6 +169,7 @@ class LocalStorage:
             )
             boundary_ids = _known_boundary_ids(spec)
             formalization = _validate_formalization_completeness(raw_formalization, boundary_ids)
+            validate_scenario_coverage([], spec, formalization)
         except (ValidationError, SpecificationError) as exc:
             raise StorageError(
                 f"Invalid persisted baseline for version {version_id!r}: {exc}"
@@ -213,6 +214,8 @@ class LocalStorage:
             validated_formalization = _validate_formalization_completeness(
                 formalization, boundary_ids
             )
+            # Reuse scenario-domain indexing to reject conflicting IDs across both sources.
+            validate_scenario_coverage([], validated_spec, validated_formalization)
         except (ValidationError, SpecificationError) as exc:
             raise StorageError(f"Cannot persist invalid or unapproved baseline: {exc}") from exc
 

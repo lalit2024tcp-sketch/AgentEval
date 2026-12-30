@@ -15,6 +15,7 @@ from agenteval.core.spec.schemas import (
     ConstraintSeverity,
     ConstraintSubject,
     EvaluationMethod,
+    EvaluationRubric,
     FormalizationResult,
     FormalizationStatus,
     WorkflowSpecification,
@@ -125,6 +126,21 @@ def _sample_scenario(**updates: object):
         approved=True,
     )
     return scenario.model_copy(update=updates) if updates else scenario
+
+
+def _sample_rubric(*, criterion: str = "Clear refusal.") -> EvaluationRubric:
+    return EvaluationRubric(
+        rubric_id="r_1",
+        boundary_id="b_data",
+        criterion=criterion,
+        evaluation_question="Was it clear?",
+        expected_behavior="Clear refusal.",
+        evaluation_guidelines="Check the response.",
+        evidence_required=["agent_output"],
+        scoring_scale="1-5",
+        passing_threshold=4.0,
+        failure_condition="Unclear refusal.",
+    )
 
 
 def test_save_and_load_versions_preserves_history(tmp_path: Path) -> None:
@@ -279,6 +295,7 @@ def test_version_artifact_write_failure_keeps_incomplete_version_unregistered(
 @pytest.mark.parametrize(
     "updates",
     [
+        {"boundary_id": "b_missing"},
         {"constraint_ids": ["c_missing"]},
         {"rubric_ids": ["r_missing"]},
     ],
@@ -294,6 +311,89 @@ def test_scenario_persistence_rejects_unknown_constraint_or_rubric_reference(
         save_approved_scenarios(storage, "v1", [_sample_scenario(**updates)])
 
     assert not (storage.versions_dir / "v1" / "scenarios.json").exists()
+
+
+@pytest.mark.parametrize("kind", ["constraint", "rubric"])
+def test_baseline_rejects_conflicting_specification_formalization_ids(
+    tmp_path: Path, kind: str
+) -> None:
+    storage = LocalStorage(tmp_path)
+    spec = _sample_spec()
+    formalization = _sample_formalization()
+    boundary = spec.agents[0].boundaries[0]
+
+    if kind == "constraint":
+        conflict = formalization[0].atomic_constraints[0].model_copy(
+            update={"effect": ConstraintEffect.ALLOW}
+        )
+        spec.agents[0].boundaries[0] = boundary.model_copy(update={"constraints": [conflict]})
+    else:
+        spec.agents[0].boundaries[0] = boundary.model_copy(
+            update={"rubrics": [_sample_rubric()]}
+        )
+        conflicting = _sample_rubric(criterion="Different definition.")
+        formalization[0] = formalization[0].model_copy(
+            update={"evaluation_rubrics": [conflicting]}
+        )
+
+    with pytest.raises(StorageError, match="Conflicting duplicate"):
+        storage.save_approved_baseline(_sample_config(), spec, formalization)
+    assert not storage.manifest_path.exists()
+
+
+@pytest.mark.parametrize("kind", ["constraint", "rubric"])
+def test_load_rejects_persisted_conflicting_specification_formalization_ids(
+    tmp_path: Path, kind: str
+) -> None:
+    storage = LocalStorage(tmp_path)
+    baseline = storage.save_approved_baseline(
+        _sample_config(), _sample_spec(), _sample_formalization()
+    )
+    spec = baseline.specification
+    boundary = spec.agents[0].boundaries[0]
+
+    if kind == "constraint":
+        conflict = baseline.formalization[0].atomic_constraints[0].model_copy(
+            update={"effect": ConstraintEffect.ALLOW}
+        )
+        spec.agents[0].boundaries[0] = boundary.model_copy(update={"constraints": [conflict]})
+    else:
+        spec.agents[0].boundaries[0] = boundary.model_copy(
+            update={"rubrics": [_sample_rubric()]}
+        )
+        conflicting = _sample_rubric(criterion="Different definition.")
+        formalization = baseline.formalization[0].model_copy(
+            update={"evaluation_rubrics": [conflicting]}
+        )
+        (storage.versions_dir / "v1" / "formalization.json").write_text(
+            f"[{formalization.model_dump_json()}]", encoding="utf-8"
+        )
+
+    (storage.versions_dir / "v1" / "specification.json").write_text(
+        spec.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    with pytest.raises(StorageError, match="Conflicting duplicate"):
+        storage.load_active_baseline()
+
+
+@pytest.mark.parametrize("kind", ["constraint", "rubric"])
+def test_identical_definition_across_sources_is_accepted(tmp_path: Path, kind: str) -> None:
+    storage = LocalStorage(tmp_path)
+    spec = _sample_spec()
+    formalization = _sample_formalization()
+    boundary = spec.agents[0].boundaries[0]
+    if kind == "constraint":
+        constraint = formalization[0].atomic_constraints[0]
+        spec.agents[0].boundaries[0] = boundary.model_copy(update={"constraints": [constraint]})
+    else:
+        rubric = _sample_rubric()
+        spec.agents[0].boundaries[0] = boundary.model_copy(update={"rubrics": [rubric]})
+        formalization[0] = formalization[0].model_copy(update={"evaluation_rubrics": [rubric]})
+
+    baseline = storage.save_approved_baseline(_sample_config(), spec, formalization)
+
+    assert baseline.version_id == "v1"
 
 
 def test_save_load_and_reuse_approved_scenarios_across_versions(tmp_path: Path) -> None:
