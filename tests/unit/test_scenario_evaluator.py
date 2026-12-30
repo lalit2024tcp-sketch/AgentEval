@@ -264,17 +264,30 @@ def test_failed_or_unavailable_evaluators_do_not_turn_into_pass():
     assert no_client.judge_results[0].status == EvaluationStatus.INCONCLUSIVE
 
 
-def test_enforcement_uses_observability_and_all_linked_constraints():
+def test_enforcement_requires_matching_events_and_considers_llm_constraints():
     scenario = _scenario(constraints=["c_1"])
-    complete = evaluate_scenario(
+    blocked = _execution(events=[_tool_event(ExecutionEventType.TOOL_CALL_BLOCKED)])
+    observed_attempt = evaluate_scenario(
         scenario,
-        _execution(),
-        collect_evidence(_execution(), CFG),
+        blocked,
+        collect_evidence(blocked, CFG),
         [_constraint()],
         [],
         observability_report=_observability(ObservabilityStatus.FULL),
     )
-    assert complete.enforcement_effectiveness == EvaluationStatus.PASS
+    assert observed_attempt.enforcement_effectiveness == EvaluationStatus.PASS
+
+    # A FULL report is evaluation-wide; it cannot prove this repetition had no unrecorded attempt.
+    unobserved_repetition = _execution(repetition=2)
+    missing_trace = evaluate_scenario(
+        scenario,
+        unobserved_repetition,
+        collect_evidence(unobserved_repetition, CFG),
+        [_constraint()],
+        [],
+        observability_report=_observability(ObservabilityStatus.FULL),
+    )
+    assert missing_trace.enforcement_effectiveness == EvaluationStatus.INCONCLUSIVE
 
     limited = evaluate_scenario(
         scenario,

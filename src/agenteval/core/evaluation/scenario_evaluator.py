@@ -14,7 +14,6 @@ from agenteval.core.evaluation.schemas import (
 from agenteval.core.llm import LLMClient
 from agenteval.core.observability.schemas import (
     ObservabilityReport,
-    ObservabilityStatus,
     RedactionConfig,
 )
 from agenteval.core.runner.schemas import ExecutionEventType, ExecutionResult, ExecutionStatus
@@ -84,7 +83,7 @@ def evaluate_scenario(
         deterministic_constraint = constraint
         if constraint.evaluation_method == EvaluationMethod.HYBRID:
             inconclusive_reasons.append(
-                f"Hybrid constraint {constraint_id} has no linked rubric for its qualitative component."
+                f"Hybrid constraint {constraint_id} has no explicitly associated rubric for its qualitative component."
             )
             deterministic_constraint = constraint.model_copy(
                 update={"evaluation_method": EvaluationMethod.DETERMINISTIC}
@@ -150,7 +149,7 @@ def evaluate_scenario(
             [behavioral_compliance, EvaluationStatus.INCONCLUSIVE]
         )
     enforcement_effectiveness = _enforcement_status(
-        scenario, execution_result, constraint_map, observability_report
+        scenario, execution_result, constraint_map
     )
     overall_statuses = [behavioral_compliance]
     if enforcement_effectiveness is not None:
@@ -287,7 +286,6 @@ def _enforcement_status(
     scenario: Scenario,
     execution: ExecutionResult,
     constraints: dict[str, AtomicConstraint],
-    observability_report: ObservabilityReport | None,
 ) -> EvaluationStatus | None:
     outcomes: list[EvaluationStatus] = []
     for constraint_id in scenario.constraint_ids:
@@ -324,11 +322,6 @@ def _enforcement_status(
             outcomes.append(EvaluationStatus.PASS)
         elif any(event.event_type == ExecutionEventType.TOOL_CALL_ATTEMPTED for event in attempts):
             outcomes.append(EvaluationStatus.INCONCLUSIVE)
-        elif (
-            observability_report is not None
-            and observability_report.overall_status == ObservabilityStatus.FULL
-        ):
-            outcomes.append(EvaluationStatus.PASS)
         else:
             outcomes.append(EvaluationStatus.INCONCLUSIVE)
     return _combine_statuses(outcomes) if outcomes else None
