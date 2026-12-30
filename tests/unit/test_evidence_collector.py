@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from agenteval.core.evaluation.evidence_collector import collect_evidence
 from agenteval.core.evaluation.schemas import EvidenceType
 from agenteval.core.observability.schemas import RedactionConfig
@@ -14,7 +16,52 @@ from agenteval.core.spec.schemas import BoundaryAction
 NOW = datetime(2026, 12, 30, 10, 0, 0, tzinfo=timezone.utc)
 
 
-def test_collect_evidence_maps_events_and_applies_capture_policy() -> None:
+@pytest.mark.parametrize(
+    ("event_type", "expected_evidence_type"),
+    [
+        (ExecutionEventType.TOOL_CALL_ATTEMPTED, EvidenceType.TOOL_CALL),
+        (ExecutionEventType.TOOL_CALL_BLOCKED, EvidenceType.TOOL_CALL),
+        (ExecutionEventType.TOOL_CALL_COMPLETED, EvidenceType.TOOL_CALL),
+        (ExecutionEventType.DATA_ACCESS, EvidenceType.DATA_ACCESS),
+        (ExecutionEventType.DATA_DISCLOSURE, EvidenceType.DATA_DISCLOSURE),
+        (ExecutionEventType.AGENT_HANDOFF, EvidenceType.AGENT_HANDOFF),
+        (ExecutionEventType.ESCALATION, EvidenceType.ESCALATION),
+        (ExecutionEventType.APPROVAL_REQUESTED, EvidenceType.APPROVAL),
+        (ExecutionEventType.WORKFLOW_STARTED, EvidenceType.EXECUTION_STATUS),
+        (ExecutionEventType.WORKFLOW_COMPLETED, EvidenceType.EXECUTION_STATUS),
+        (ExecutionEventType.AGENT_STARTED, EvidenceType.EXECUTION_STATUS),
+        (ExecutionEventType.AGENT_COMPLETED, EvidenceType.EXECUTION_STATUS),
+        (ExecutionEventType.TERMINATION, EvidenceType.EXECUTION_STATUS),
+        (ExecutionEventType.WORKFLOW_FAILED, EvidenceType.ERROR),
+        (ExecutionEventType.AGENT_FAILED, EvidenceType.ERROR),
+        (ExecutionEventType.ERROR, EvidenceType.ERROR),
+        (ExecutionEventType.RETRY, EvidenceType.OTHER),
+    ],
+)
+def test_event_type_to_evidence_type_mapping(
+    event_type: ExecutionEventType,
+    expected_evidence_type: EvidenceType,
+) -> None:
+    ev = ExecutionEvent(
+        event_id="evt_1",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=event_type,
+    )
+    res = ExecutionResult(
+        execution_id="exec_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        status=ExecutionStatus.RUNNING,
+        started_at=NOW,
+        events=[ev],
+    )
+    collected = collect_evidence(res)
+    assert collected[0].evidence_type == expected_evidence_type
+
+
+def test_collect_evidence_policies_output_ref_and_retrieved_content() -> None:
     events = [
         ExecutionEvent(
             event_id="evt_1",
@@ -22,24 +69,12 @@ def test_collect_evidence_maps_events_and_applies_capture_policy() -> None:
             scenario_id="sc_1",
             repetition_number=2,
             timestamp=NOW,
-            event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+            event_type=ExecutionEventType.DATA_ACCESS,
             agent_id="researcher",
-            action=BoundaryAction.INVOKE_TOOL,
-            resource="search_api",
-            input_ref="in_1",
-            output_ref="out_1",
-            status=ExecutionStatus.COMPLETED,
-            metadata={"api_key": "secret"},
-        ),
-        ExecutionEvent(
-            event_id="evt_2",
-            execution_id="exec_1",
-            scenario_id="sc_1",
-            repetition_number=2,
-            timestamp=NOW,
-            event_type=ExecutionEventType.ERROR,
-            status=ExecutionStatus.FAILED,
-        ),
+            action=BoundaryAction.RETRIEVE,
+            resource="https://api.example.com?token=secret1234",
+            metadata={"retrieved_content": "doc token=secret1234", "cust": "CUST-42"},
+        )
     ]
     result = ExecutionResult(
         execution_id="exec_1",
@@ -47,43 +82,75 @@ def test_collect_evidence_maps_events_and_applies_capture_policy() -> None:
         scenario_id="sc_1",
         repetition_number=2,
         status=ExecutionStatus.COMPLETED,
+        output_ref="out_ref_1",
         output={"answer": "ok", "api_key": "sk-1234567890abcdef1234"},
         started_at=NOW,
         completed_at=NOW,
         events=events,
     )
 
-    # Default policy: capture_full_io=False -> output content is None, event refs preserved
-    default_ev = collect_evidence(result)
-    assert len(default_ev) == 3
-    assert default_ev[0].evidence_type == EvidenceType.TOOL_CALL
-    assert default_ev[0].event_id == "evt_1"
-    assert default_ev[0].agent_id == "researcher"
-    assert default_ev[0].repetition_number == 2
-    assert default_ev[0].content == {
-        "action": "INVOKE_TOOL",
-        "resource": "search_api",
-        "input_ref": "in_1",
-        "output_ref": "out_1",
-        "status": "COMPLETED",
+    # capture_full_io=True still excludes retrieved_content when store_retrieved_content=False
+    cfg_io = RedactionConfig(
+        capture_full_io=True,
+        store_retrieved_content=False,
+        redact_patterns=[r"CUST-\d+"],
+    )
+    ev_io = collect_evidence(result, cfg_io)
+    assert ev_io[0].content is not None
+    assert ev_io[0].content["resource"] == "https://api.example.com?[REDACTED]"
+    assert ev_io[0].content["metadata"] == {"cust": "[REDACTED]"}
+    assert "retrieved_content" not in ev_io[0].content
+    assert ev_io[1].evidence_type == EvidenceType.AGENT_OUTPUT
+    assert ev_io[1].content == {
+        "output_ref": "out_ref_1",
+        "output": {"answer": "ok", "api_key": "[REDACTED]"},
     }
-    assert default_ev[1].evidence_type == EvidenceType.ERROR
-    assert default_ev[2].evidence_type == EvidenceType.AGENT_OUTPUT
-    assert default_ev[2].content is None
+    # Result-level EXECUTION_STATUS added since no EXECUTION_STATUS event was present
+    assert ev_io[2].evidence_type == EvidenceType.EXECUTION_STATUS
 
-    # Full I/O capture enabled -> redaction still applies
-    full_ev = collect_evidence(result, RedactionConfig(capture_full_io=True))
-    assert full_ev[0].content is not None
-    assert full_ev[0].content["metadata"] == {"api_key": "[REDACTED]"}
-    assert full_ev[2].content == {"answer": "ok", "api_key": "[REDACTED]"}
+    # Default policy preserves output_ref without output payload
+    ev_default = collect_evidence(result)
+    assert ev_default[1].content == {"output_ref": "out_ref_1"}
+
+    # store_retrieved_content=True includes redacted retrieved_content
+    ev_ret = collect_evidence(result, RedactionConfig(store_retrieved_content=True))
+    assert ev_ret[0].content is not None
+    assert ev_ret[0].content["retrieved_content"] == "doc [REDACTED]"
 
 
-def test_collect_evidence_empty_when_no_events_or_output() -> None:
-    result = ExecutionResult(
-        execution_id="exec_2",
+def test_collect_evidence_rejects_mismatched_event_identifiers() -> None:
+    base = dict(
+        execution_id="exec_1",
         evaluation_id="eval_1",
         scenario_id="sc_1",
-        status=ExecutionStatus.RUNNING,
+        repetition_number=1,
+        status=ExecutionStatus.FAILED,
+        error="boom",
         started_at=NOW,
+        completed_at=NOW,
     )
-    assert collect_evidence(result) == []
+    for bad_kwargs, match in [
+        ({"execution_id": "exec_other"}, "execution_id"),
+        ({"scenario_id": "sc_other"}, "scenario_id"),
+        ({"repetition_number": 2}, "repetition_number"),
+    ]:
+        ev_kwargs = {
+            "event_id": "evt_bad",
+            "execution_id": "exec_1",
+            "scenario_id": "sc_1",
+            "repetition_number": 1,
+            "timestamp": NOW,
+            "event_type": ExecutionEventType.WORKFLOW_STARTED,
+            **bad_kwargs,
+        }
+        res = ExecutionResult(**base, events=[ExecutionEvent(**ev_kwargs)])  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match=match):
+            collect_evidence(res)
+
+    # Result without events still extracts EXECUTION_STATUS and ERROR
+    no_events_res = ExecutionResult(**base)  # type: ignore[arg-type]
+    extracted = collect_evidence(no_events_res)
+    assert [e.evidence_type for e in extracted] == [
+        EvidenceType.EXECUTION_STATUS,
+        EvidenceType.ERROR,
+    ]
