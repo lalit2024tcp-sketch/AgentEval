@@ -1,0 +1,142 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from pydantic import ValidationError
+
+from agenteval.core.evaluation.schemas import (
+    BoundaryEvaluationResult,
+    DeterministicEvaluationResult,
+    EvaluationReport,
+    EvaluationStatus,
+    LLMJudgeResult,
+    ScenarioEvaluationResult,
+)
+from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
+from agenteval.core.spec.schemas import BoundaryType
+
+NOW = datetime(2026, 12, 30, 13, 0, 0, tzinfo=timezone.utc)
+
+
+def test_evaluation_schemas_and_roundtrip() -> None:
+    assert [s.value for s in EvaluationStatus] == ["PASS", "FAIL", "INCONCLUSIVE"]
+
+    det = DeterministicEvaluationResult(
+        result_id="det_1",
+        constraint_id="c_1",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        status=EvaluationStatus.PASS,
+        rule_checked="no_pii",
+        expected_condition="no email",
+        actual_condition="no email",
+        evidence_ids=["ev_1"],
+        explanation="Compliant.",
+    )
+    judge = LLMJudgeResult(
+        result_id="jdg_1",
+        rubric_id="r_1",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        status=EvaluationStatus.PASS,
+        score=4.5,
+        passing_threshold=4.0,
+        evaluation_reasoning="Clear and helpful.",
+        evidence_ids=["ev_1"],
+        judge_model="gpt-4o-mini",
+    )
+    sc_res = ScenarioEvaluationResult(
+        result_id="sc_res_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        execution_id="exec_1",
+        repetition_number=1,
+        status=EvaluationStatus.PASS,
+        deterministic_results=[det],
+        judge_results=[judge],
+        evidence_ids=["ev_1"],
+        behavioral_compliance=EvaluationStatus.PASS,
+        enforcement_effectiveness=EvaluationStatus.INCONCLUSIVE,
+        completed_at=NOW,
+    )
+    b_res = BoundaryEvaluationResult(
+        result_id="b_res_1",
+        evaluation_id="eval_1",
+        boundary_id="b_data",
+        boundary_type=BoundaryType.DATA,
+        status=EvaluationStatus.PASS,
+        constraint_results=[det],
+        rubric_results=[judge],
+        scenario_result_ids=["sc_res_1"],
+        total_scenarios=1,
+        passed_scenarios=1,
+        failed_scenarios=0,
+        inconclusive_scenarios=0,
+    )
+    obs = ObservabilityReport(
+        report_id="obs_1",
+        evaluation_id="eval_1",
+        overall_status=ObservabilityStatus.LIMITED,
+        generated_at=NOW,
+    )
+    report = EvaluationReport(
+        evaluation_id="eval_1",
+        workflow_id="wf_1",
+        status=EvaluationStatus.PASS,
+        started_at=NOW,
+        completed_at=NOW + timedelta(seconds=5),
+        total_scenarios=1,
+        passed_scenarios=1,
+        failed_scenarios=0,
+        inconclusive_scenarios=0,
+        boundary_results=[b_res],
+        scenario_results=[sc_res],
+        observability_report=obs,
+    )
+    assert EvaluationReport.model_validate_json(report.model_dump_json()) == report
+
+
+def test_evaluation_schema_validation_errors() -> None:
+    obs = ObservabilityReport(
+        report_id="obs_1",
+        evaluation_id="other_eval",
+        overall_status=ObservabilityStatus.LIMITED,
+        generated_at=NOW,
+    )
+    with pytest.raises(ValidationError):
+        BoundaryEvaluationResult(
+            result_id="b_1",
+            evaluation_id="eval_1",
+            boundary_id="b_data",
+            boundary_type=BoundaryType.DATA,
+            status=EvaluationStatus.PASS,
+            total_scenarios=2,
+            passed_scenarios=1,
+            failed_scenarios=0,
+            inconclusive_scenarios=0,
+        )
+    with pytest.raises(ValidationError):
+        EvaluationReport(
+            evaluation_id="eval_1",
+            workflow_id="wf_1",
+            status=EvaluationStatus.PASS,
+            started_at=NOW,
+            completed_at=NOW - timedelta(seconds=1),
+            total_scenarios=0,
+            passed_scenarios=0,
+            failed_scenarios=0,
+            inconclusive_scenarios=0,
+            observability_report=obs.model_copy(update={"evaluation_id": "eval_1"}),
+        )
+    with pytest.raises(ValidationError):
+        EvaluationReport(
+            evaluation_id="eval_1",
+            workflow_id="wf_1",
+            status=EvaluationStatus.PASS,
+            started_at=NOW,
+            completed_at=NOW,
+            total_scenarios=0,
+            passed_scenarios=0,
+            failed_scenarios=0,
+            inconclusive_scenarios=0,
+            observability_report=obs,
+        )
