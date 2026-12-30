@@ -3,10 +3,10 @@ from pathlib import Path
 
 import typer
 
+from agenteval.cli.evaluation import run_evaluation
 from agenteval.cli.init import run_init, run_scenarios_workflow
 from agenteval.core.exceptions import AgentEvalError
 from agenteval.core.llm import LLMProvider
-from agenteval.storage.local_storage import LocalStorage
 
 
 def _execute[T](operation: Callable[[], T]) -> T:
@@ -43,14 +43,12 @@ def run_command(
         "-r",
         help="Project root directory containing the agenteval/ baseline.",
     ),
+    repetitions: int = typer.Option(1, "--repetitions", min=1),
+    provider: LLMProvider = typer.Option(LLMProvider.GROQ, "--provider", "-p"),
+    config: Path | None = typer.Option(None, "--config", "-c"),
 ) -> None:
     """Run an evaluation using the approved local setup."""
-    baseline = _execute(lambda: LocalStorage(project_root).load_active_baseline())
-    typer.echo(
-        f"Loaded approved baseline {baseline.version_id} "
-        f"for workflow '{baseline.specification.workflow_id}'."
-    )
-    typer.echo("Scenario execution is not implemented yet.")
+    _execute(lambda: run_evaluation(project_root, repetitions, provider, config))
 
 
 def scenarios_command(

@@ -1,5 +1,4 @@
 from pathlib import Path
-from types import SimpleNamespace
 
 from typer.testing import CliRunner
 
@@ -70,19 +69,18 @@ def test_init_command_translates_domain_error_to_exit(monkeypatch: object, tmp_p
     assert "Error: init failed" in result.output
 
 
-def test_run_command_displays_loaded_baseline(monkeypatch: object, tmp_path: Path) -> None:
+def test_run_command_invokes_evaluation(monkeypatch: object, tmp_path: Path) -> None:
     from pytest import MonkeyPatch
 
     assert isinstance(monkeypatch, MonkeyPatch)
-    baseline = SimpleNamespace(version_id="v3", specification=SimpleNamespace(workflow_id="wf"))
+    calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(
-        "agenteval.cli.commands.LocalStorage.load_active_baseline",
-        lambda _: baseline,
+        "agenteval.cli.commands.run_evaluation",
+        lambda *args: calls.append(args),
     )
-    result = runner.invoke(app, ["run", "--project-root", str(tmp_path)])
+    result = runner.invoke(app, ["run", "--project-root", str(tmp_path), "--repetitions", "2"])
     assert result.exit_code == 0
-    assert "Loaded approved baseline v3 for workflow 'wf'." in result.output
-    assert "Scenario execution is not implemented yet." in result.output
+    assert calls[0][:2] == (tmp_path, 2)
 
 
 def test_cli_command_propagates_unexpected_exception(monkeypatch: object, tmp_path: Path) -> None:

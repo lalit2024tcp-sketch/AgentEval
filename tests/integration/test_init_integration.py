@@ -11,9 +11,10 @@ from typer.testing import CliRunner
 
 from agenteval.cli.main import app
 from agenteval.core.config.settings import Settings
-from agenteval.core.exceptions import StorageError
+from agenteval.core.exceptions import EvaluationError, ExecutionError, StorageError
 from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.spec.schemas import BoundaryType, FormalizationStatus
+from agenteval.storage.evaluation_storage import load_evaluation_artifact
 from agenteval.storage.local_storage import LocalStorage, load_approved_scenarios
 
 
@@ -185,9 +186,64 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     assert all(r.status == FormalizationStatus.FORMALIZED and r.approved for r in baseline.formalization)
 
     # Non-interactive `agenteval run` loads active v1 baseline
-    run_v1 = CliRunner().invoke(app, ["run", "--project-root", str(tmp_path)])
-    assert run_v1.exit_code == 0
-    assert "Loaded approved baseline v1" in run_v1.output
+    run_v1 = CliRunner().invoke(
+        app, ["run", "--project-root", str(tmp_path), "--repetitions", "2"]
+    )
+    assert run_v1.exit_code == 0, run_v1.output
+    assert "Evaluating v1" in run_v1.output
+    assert "Report:" in run_v1.output
+    storage = LocalStorage(tmp_path)
+    report_path, = (storage.root / "reports").glob("*.md")
+    artifact = load_evaluation_artifact(storage, report_path.stem)
+    assert len(artifact.executions) == 12
+    assert {item.repetition_number for item in artifact.executions} == {1, 2}
+    assert artifact.evaluation.status.value == "FAIL"
+    assert artifact.evaluation.inconclusive_scenarios > 0
+    assert "INCONCLUSIVE" in report_path.read_text(encoding="utf-8")
+
+    scenario_path = storage.versions_dir / "v1" / "scenarios.json"
+    scenario_data = scenario_path.read_bytes()
+    scenario_path.unlink()
+    missing = CliRunner().invoke(app, ["run", "--project-root", str(tmp_path)])
+    assert missing.exit_code == 1
+    assert "Failed to read" in missing.output
+    scenario_path.write_bytes(scenario_data)
+
+    original_config = cfg_file.read_text(encoding="utf-8")
+    cfg_file.write_text(original_config.replace("Handles support.", "Changed workflow."), encoding="utf-8")
+    incompatible = CliRunner().invoke(app, ["run", "--project-root", str(tmp_path)])
+    assert incompatible.exit_code == 1
+    assert "differs from the approved baseline" in incompatible.output
+    cfg_file.write_text(original_config, encoding="utf-8")
+
+    def fail_execution(*_: object, **__: object) -> None:
+        raise ExecutionError("execution unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("agenteval.cli.evaluation.run_scenario_repetitions", fail_execution)
+        failed = CliRunner().invoke(app, ["run", "--project-root", str(tmp_path)])
+        assert failed.exit_code == 1
+        assert "Report:" not in failed.output
+
+    def fail_evaluation(*_: object, **__: object) -> None:
+        raise EvaluationError("evaluation unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("agenteval.cli.evaluation.evaluate_scenario", fail_evaluation)
+        failed = CliRunner().invoke(app, ["run", "--project-root", str(tmp_path)])
+        assert failed.exit_code == 1
+        assert "evaluation unavailable" in failed.output
+        assert "Report:" not in failed.output
+
+    def fail_save(*_: object, **__: object) -> None:
+        raise StorageError("evaluation write failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("agenteval.cli.evaluation.save_evaluation_artifact", fail_save)
+        failed = CliRunner().invoke(app, ["run", "--project-root", str(tmp_path)])
+        assert failed.exit_code == 1
+        assert "evaluation write failed" in failed.output
+        assert "Report:" not in failed.output
 
     # Confirmed update creates v2 while preserving v1
     call_idx = 0
