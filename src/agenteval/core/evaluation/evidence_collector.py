@@ -204,6 +204,21 @@ def validate_evidence_collection(
     for ev in result.events:
         if ev.event_id in event_by_id:
             raise ValueError(f"Duplicate event_id '{ev.event_id}' in execution result.")
+        if ev.execution_id != result.execution_id:
+            raise ValueError(
+                f"Source event '{ev.event_id}' execution_id '{ev.execution_id}' "
+                f"does not match result '{result.execution_id}'."
+            )
+        if ev.scenario_id != result.scenario_id:
+            raise ValueError(
+                f"Source event '{ev.event_id}' scenario_id '{ev.scenario_id}' "
+                f"does not match result '{result.scenario_id}'."
+            )
+        if ev.repetition_number != result.repetition_number:
+            raise ValueError(
+                f"Source event '{ev.event_id}' repetition_number {ev.repetition_number} "
+                f"does not match result {result.repetition_number}."
+            )
         event_by_id[ev.event_id] = ev
 
     seen_ids: set[str] = set()
@@ -256,10 +271,30 @@ def validate_evidence_collection(
                 raise ValueError(
                     f"Evidence '{item.evidence_id}' timestamp does not match source event."
                 )
-        elif item.event_id is not None:
-            raise ValueError(
-                f"Evidence '{item.evidence_id}' with source 'execution_result' cannot set event_id."
-            )
+        else:
+            if item.event_id is not None:
+                raise ValueError(
+                    f"Evidence '{item.evidence_id}' with source 'execution_result' cannot set event_id."
+                )
+            if item.evidence_type not in {
+                EvidenceType.AGENT_OUTPUT,
+                EvidenceType.EXECUTION_STATUS,
+                EvidenceType.ERROR,
+            }:
+                raise ValueError(
+                    f"Evidence '{item.evidence_id}' with source 'execution_result' has invalid "
+                    f"type '{item.evidence_type.value}'."
+                )
+            if item.agent_id != result.agent_id:
+                raise ValueError(
+                    f"Evidence '{item.evidence_id}' agent_id '{item.agent_id}' "
+                    f"does not match result agent_id '{result.agent_id}'."
+                )
+            expected_ts = result.completed_at or result.started_at
+            if item.timestamp != expected_ts:
+                raise ValueError(
+                    f"Evidence '{item.evidence_id}' timestamp does not match result."
+                )
 
         if valid_agents is not None and item.agent_id is not None and item.agent_id not in valid_agents:
             raise ValueError(
@@ -267,14 +302,14 @@ def validate_evidence_collection(
             )
 
 
-def _evidence_references_target(item: Evidence, target_id: str) -> bool:
+def _evidence_references_target(item: Evidence, target_id: str, field_name: str) -> bool:
     if not isinstance(item.content, dict):
         return False
-    if item.content.get("constraint_id") == target_id or item.content.get("rubric_id") == target_id:
+    if item.content.get(field_name) == target_id:
         return True
     meta = item.content.get("metadata")
     if isinstance(meta, dict):
-        return meta.get("constraint_id") == target_id or meta.get("rubric_id") == target_id
+        return meta.get(field_name) == target_id
     return False
 
 
@@ -286,8 +321,15 @@ def associate_evidence_with_scenario(
     known_rubric_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Associate evidence with scenario constraint/rubric IDs only via explicit references."""
-    matching = [ev for ev in evidence_items if ev.scenario_id == scenario.scenario_id]
-    associations: dict[str, list[Evidence]] = {}
+    for ev in evidence_items:
+        if ev.scenario_id != scenario.scenario_id:
+            raise ValueError(
+                f"Evidence '{ev.evidence_id}' scenario_id '{ev.scenario_id}' "
+                f"does not match scenario '{scenario.scenario_id}'."
+            )
+
+    constraint_associations: dict[str, list[Evidence]] = {}
+    rubric_associations: dict[str, list[Evidence]] = {}
     verified: list[str] = []
     unresolved: list[str] = []
 
@@ -295,21 +337,26 @@ def associate_evidence_with_scenario(
     known_r = set(known_rubric_ids) if known_rubric_ids is not None else None
 
     for cid in scenario.constraint_ids:
-        associations[cid] = [ev for ev in matching if _evidence_references_target(ev, cid)]
+        constraint_associations[cid] = [
+            ev for ev in evidence_items if _evidence_references_target(ev, cid, "constraint_id")
+        ]
         if known_c is not None and cid in known_c:
             verified.append(cid)
         else:
             unresolved.append(cid)
 
     for rid in scenario.rubric_ids:
-        associations[rid] = [ev for ev in matching if _evidence_references_target(ev, rid)]
+        rubric_associations[rid] = [
+            ev for ev in evidence_items if _evidence_references_target(ev, rid, "rubric_id")
+        ]
         if known_r is not None and rid in known_r:
             verified.append(rid)
         else:
             unresolved.append(rid)
 
     return {
-        "associations": associations,
+        "constraint_associations": constraint_associations,
+        "rubric_associations": rubric_associations,
         "verified_references": verified,
         "unresolved_references": unresolved,
     }

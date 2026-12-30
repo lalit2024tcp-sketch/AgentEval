@@ -324,7 +324,8 @@ def test_validate_and_associate_evidence_with_scenario() -> None:
     items = collect_evidence(res)
     validate_evidence_collection(items, res, sc, known_agent_ids=["researcher"])
     assoc = associate_evidence_with_scenario(items, sc, known_constraint_ids=["c_1"])
-    assert assoc["associations"] == {"c_1": [], "r_1": []}
+    assert assoc["constraint_associations"] == {"c_1": []}
+    assert assoc["rubric_associations"] == {"r_1": []}
     assert assoc["verified_references"] == ["c_1"]
     assert assoc["unresolved_references"] == ["r_1"]
 
@@ -360,3 +361,30 @@ def test_validate_and_associate_evidence_with_scenario() -> None:
     # Unknown agent_id
     with pytest.raises(ValueError, match="unknown agent_id"):
         validate_evidence_collection(items, res, sc, known_agent_ids=["other_agent"])
+
+    # Result-level provenance checks: invalid type and mismatched agent_id
+    res_out_ev = items[1]
+    with pytest.raises(ValueError, match="invalid type"):
+        validate_evidence_collection([res_out_ev.model_copy(update={"evidence_type": EvidenceType.TOOL_CALL})], res, sc)
+    with pytest.raises(ValueError, match="does not match result agent_id"):
+        validate_evidence_collection([res_out_ev.model_copy(update={"agent_id": "other"})], res, sc)
+
+    # Category-specific namespace isolation & scenario mismatch rejection
+    shared_id = "shared_1"
+    sc_ns = sc.model_copy(update={"constraint_ids": [shared_id], "rubric_ids": [shared_id]})
+    ev_constraint = Evidence(
+        evidence_id="ev_c",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        evidence_type=EvidenceType.AGENT_OUTPUT,
+        description="Constraint evidence",
+        content={"constraint_id": shared_id},
+        source="execution_result",
+        timestamp=NOW,
+    )
+    ns_assoc = associate_evidence_with_scenario([ev_constraint], sc_ns)
+    assert len(ns_assoc["constraint_associations"][shared_id]) == 1
+    assert ns_assoc["rubric_associations"][shared_id] == []
+
+    with pytest.raises(ValueError, match="does not match scenario"):
+        associate_evidence_with_scenario([ev_constraint.model_copy(update={"scenario_id": "other"})], sc_ns)
