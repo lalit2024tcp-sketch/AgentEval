@@ -16,7 +16,29 @@ Minimal file-based JSON persistence contract for configuration snapshots, approv
             └── formalization.json # Approved list[FormalizationResult]
 ```
 
-Future artifacts (`scenarios/`, `evaluations/`, `reports/`) will live under `agenteval/` when their respective modules are implemented.
+The Phase 11.1 layout is local and file-based. Existing scenario storage remains
+version-local for compatibility; later run artifacts use their existing domain IDs:
+
+```text
+agenteval/
+├── manifest.json
+├── versions/<version_id>/
+│   ├── config.json
+│   ├── specification.json
+│   ├── formalization.json
+│   └── scenarios.json
+├── evaluations/<evaluation_id>.json
+└── reports/<evaluation_id>.json
+```
+
+`version_id` remains the immutable `vN` ID from `SpecificationVersionStore`.
+Scenario records retain `scenario_id` and `specification_version`; evaluations and
+reports use `evaluation_id` and record their specification/scenario references using
+the existing Phase 8–10 fields. Do not mint a second artifact ID for these records.
+Names are UTF-8 JSON with `.json` suffixes. The layout constants and path templates
+are defined in `agenteval.storage.contracts`; they do not perform I/O. Evaluation IDs
+are percent-encoded as single filename components so separators cannot escape the
+artifact directory; the ID inside the JSON remains unchanged.
 
 ## 2. JSON Serialization, Deserialization, and Validation
 
@@ -77,5 +99,18 @@ On load, manifest validation enforces:
 
 - Whether unapproved/pending formalizations are persisted as drafts outside `versions/` or held in memory during `agenteval init`.
 - Retention/cleanup policy for old versions (PRD §15, §24).
-- Exact file layout for `scenarios/`, `evaluations/`, and `reports/`.
 - Cross-process file locking for concurrent CLI invocations.
+
+Phase 11.1 serialization contract: JSON is UTF-8, indented by two spaces, and
+serialized through the existing Pydantic model or `TypeAdapter` for collections.
+Loading must validate with that same schema and then run the domain validator when
+one exists. Unknown fields remain rejected by the strict Phase 8–10 schemas. Persisted
+timestamps remain timezone-aware UTC as required by those schemas. Cross-artifact
+references (IDs and specification versions) must resolve against the artifact set
+being loaded; malformed JSON, schema failures, unresolved references, and path/version
+mismatches are invalid persisted state and surface as `StorageError` at the storage
+boundary. Pending/unapproved objects must not be represented as approved baselines.
+
+The contracts module exposes typing-only serializer and metadata interfaces plus
+canonical relative path names. Actual serializers, reads, writes, artifact lifecycle,
+and report generation remain outside this phase.
