@@ -173,7 +173,7 @@ def _boundary(
 
 
 def _with_synthetic_operation_event(result, constraint, *, resource_mismatch: bool = False):
-    """Stand in for a Phase 8 adapter hook, which currently emits lifecycle events only."""
+    """Downstream-consumption fixture; the Phase 8 runner currently emits lifecycle events only."""
     collector = TraceCollector(result.execution_id, result.scenario_id, result.repetition_number)
     collector.record(
         ExecutionEventType.TOOL_CALL_BLOCKED
@@ -438,6 +438,8 @@ def _persist_complete_flow(
     *,
     include_violation: bool = True,
     omit_evidence: bool = False,
+    inject_synthetic_events: bool = True,
+    missing_result: tuple[str, int] | None = None,
 ):
     allow = _constraint("c_allow", ConstraintEffect.ALLOW, ConstraintSeverity.HIGH)
     deny = _constraint("c_critical", ConstraintEffect.DENY, ConstraintSeverity.CRITICAL)
@@ -487,7 +489,22 @@ def _persist_complete_flow(
     executions, evidence_by_execution, scenario_results, boundary, _, observability = _run_flow(
         include_violation=include_violation,
         omit_evidence=omit_evidence,
+        inject_synthetic_events=inject_synthetic_events,
     )
+    if missing_result is not None:
+        missing_scenario_id, missing_repetition = missing_result
+        scenario_results = [
+            result
+            for result in scenario_results
+            if result.scenario_id != missing_scenario_id
+            or (missing_repetition and result.repetition_number != missing_repetition)
+        ]
+        boundary = evaluate_boundary(
+            _boundary([allow, deny, blocked_tool], rubric),
+            scenarios,
+            scenario_results,
+            evaluation_id="eval_flow",
+        )
     report = generate_evaluation_report(
         specification=baseline.specification,
         formalization=baseline.formalization,
@@ -571,6 +588,25 @@ def test_complete_execution_persistence_and_report_flow(tmp_path, monkeypatch):
         )
     assert evaluation_path.read_bytes() == evaluation_bytes
 
+    partial_scenario_report = report.model_copy(
+        update={
+            "execution_metadata": {
+                **report.execution_metadata,
+                "scenario_ids": report.execution_metadata["scenario_ids"][:-1],
+            }
+        }
+    )
+    with pytest.raises(StorageError, match="exactly match"):
+        save_evaluation_artifact(
+            storage,
+            baseline.version_id,
+            partial_scenario_report,
+            executions,
+            loaded.evidence,
+            loaded.redaction_config,
+        )
+    assert evaluation_path.read_bytes() == evaluation_bytes
+
     with pytest.raises(StorageError, match="immutable"):
         save_evaluation_artifact(
             storage,
@@ -581,6 +617,13 @@ def test_complete_execution_persistence_and_report_flow(tmp_path, monkeypatch):
             loaded.redaction_config,
         )
     assert evaluation_path.read_bytes() == evaluation_bytes
+
+    tampered = json.loads(evaluation_bytes)
+    tampered["evaluation"]["execution_metadata"]["scenario_ids"].pop()
+    evaluation_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(StorageError, match="exactly match"):
+        load_evaluation_artifact(storage, "eval_flow")
+    evaluation_path.write_bytes(evaluation_bytes)
 
     evaluation_path.write_text("{corrupt", encoding="utf-8")
     with pytest.raises(StorageError, match="Invalid persisted evaluation"):
@@ -616,3 +659,54 @@ def test_incomplete_evidence_persists_and_formats_as_inconclusive(tmp_path):
     assert all(result.inconclusive_reasons for result in loaded.scenario_results)
     assert "**Verdict:** INCONCLUSIVE" in markdown
     assert loaded.scenario_results[0].inconclusive_reasons[0] in markdown
+
+
+def test_real_runner_flow_without_synthetic_events_remains_inconclusive(tmp_path):
+    storage = LocalStorage(tmp_path)
+    _, _, executions, report, _ = _persist_complete_flow(
+        storage,
+        include_violation=False,
+        inject_synthetic_events=False,
+    )
+
+    loaded = load_evaluation_artifact(storage, "eval_flow").evaluation
+    markdown = format_markdown_report(loaded)
+    operation_types = {
+        ExecutionEventType.TOOL_CALL_ATTEMPTED,
+        ExecutionEventType.TOOL_CALL_BLOCKED,
+        ExecutionEventType.TOOL_CALL_COMPLETED,
+        ExecutionEventType.DATA_ACCESS,
+        ExecutionEventType.DATA_DISCLOSURE,
+    }
+
+    assert all(not operation_types.intersection({event.event_type for event in run.events}) for run in executions)
+    assert report.status == loaded.status == EvaluationStatus.INCONCLUSIVE
+    assert loaded.inconclusive_scenarios == 2
+    assert "INCONCLUSIVE" in markdown
+
+
+@pytest.mark.parametrize(
+    "missing_result",
+    [("sc_allowed", 2), ("sc_allowed", 0)],
+    ids=["missing-repetition", "missing-scenario"],
+)
+def test_missing_result_sets_persist_and_format_as_inconclusive(tmp_path, missing_result):
+    storage = LocalStorage(tmp_path)
+    _, scenarios, _, report, _ = _persist_complete_flow(
+        storage,
+        include_violation=False,
+        missing_result=missing_result,
+    )
+
+    loaded = load_evaluation_artifact(storage, "eval_flow").evaluation
+    markdown = format_markdown_report(loaded)
+
+    assert len(scenarios) == 1
+    assert report.status == loaded.status == EvaluationStatus.INCONCLUSIVE
+    assert loaded.execution_metadata["repetitions"] == 2
+    assert any(
+        "Missing scenario result" in reason
+        for reason in loaded.execution_metadata["aggregation_inconclusive_reasons"]
+    )
+    assert "INCONCLUSIVE" in markdown
+    assert "Missing scenario result" in markdown

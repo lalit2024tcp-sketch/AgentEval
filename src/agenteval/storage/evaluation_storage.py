@@ -235,8 +235,8 @@ def _validate_evaluation_links(
             or len(report_scenario_ids) != len(set(report_scenario_ids))
         ):
             raise ValueError("Report scenario_ids must be a nonempty unique list of strings.")
-        if not set(report_scenario_ids) <= scenario_ids:
-            raise ValueError("Report scenario_ids reference scenarios outside the persisted version.")
+        if set(report_scenario_ids) != scenario_ids:
+            raise ValueError("Report scenario_ids must exactly match the persisted approved scenarios.")
         if any(result.scenario_id not in report_scenario_ids for result in evaluation.scenario_results):
             raise ValueError("Evaluation results reference scenarios outside the report scenario_ids.")
     report_repetitions = evaluation.execution_metadata.get("repetitions")
