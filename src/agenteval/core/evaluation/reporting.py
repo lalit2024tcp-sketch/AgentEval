@@ -1,0 +1,72 @@
+"""Final report assembly from approved scenarios and existing evaluation results."""
+
+from collections.abc import Collection, Mapping, Sequence
+from datetime import datetime
+from typing import Any
+
+from agenteval.core.evaluation.aggregator import aggregate_evaluation
+from agenteval.core.evaluation.schemas import (
+    BoundaryEvaluationResult,
+    EvaluationReport,
+    ScenarioEvaluationResult,
+)
+from agenteval.core.observability.schemas import ObservabilityReport
+from agenteval.core.runner.schemas import EvaluationConfig
+from agenteval.core.scenarios.schemas import Scenario
+
+
+def generate_evaluation_report(
+    *,
+    specification_version: str,
+    evaluation_config: EvaluationConfig,
+    scenarios: Sequence[Scenario],
+    scenario_results: Sequence[ScenarioEvaluationResult],
+    boundary_results: Sequence[BoundaryEvaluationResult],
+    observability_report: ObservabilityReport,
+    started_at: datetime,
+    completed_at: datetime,
+    expected_boundary_ids: Collection[str],
+    model_information: Mapping[str, Any] | None = None,
+    execution_metadata: Mapping[str, Any] | None = None,
+) -> EvaluationReport:
+    """Validate version/scenario inputs, then delegate verdict aggregation to the existing evaluator."""
+    if not specification_version.strip():
+        raise ValueError("specification_version cannot be empty.")
+    scenario_ids = [scenario.scenario_id for scenario in scenarios]
+    if len(scenario_ids) != len(set(scenario_ids)):
+        raise ValueError("Approved scenario IDs must be unique.")
+    if set(scenario_ids) != set(evaluation_config.scenario_ids):
+        raise ValueError("Scenarios must exactly match EvaluationConfig.scenario_ids.")
+    if any(scenario.specification_version != specification_version for scenario in scenarios):
+        raise ValueError("Every scenario must match the report specification_version.")
+    if any(not scenario.approved for scenario in scenarios):
+        raise ValueError("Only approved scenarios can be included in a final report.")
+
+    metadata = dict(execution_metadata or {})
+    report_references = {
+        "specification_version": specification_version,
+        "scenario_ids": list(evaluation_config.scenario_ids),
+        "repetitions": evaluation_config.repetitions,
+    }
+    for key, value in report_references.items():
+        if key in metadata and metadata[key] != value:
+            raise ValueError(f"execution_metadata.{key} conflicts with report inputs.")
+        metadata[key] = value
+
+    return aggregate_evaluation(
+        evaluation_id=evaluation_config.evaluation_id,
+        workflow_id=evaluation_config.workflow_id,
+        started_at=started_at,
+        completed_at=completed_at,
+        scenario_results=scenario_results,
+        boundary_results=boundary_results,
+        observability_report=observability_report,
+        expected_scenario_repetitions=[
+            (scenario_id, repetition)
+            for scenario_id in evaluation_config.scenario_ids
+            for repetition in range(1, evaluation_config.repetitions + 1)
+        ],
+        expected_boundary_ids=expected_boundary_ids,
+        model_information=model_information,
+        execution_metadata=metadata,
+    )
