@@ -1,4 +1,5 @@
 from pathlib import PurePosixPath
+from typing import TypeVar
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -21,22 +22,24 @@ from agenteval.storage.contracts import (
     scenario_path,
 )
 
+PayloadT = TypeVar("PayloadT")
 
-class _AdapterSerializer:
-    def __init__(self, adapter: TypeAdapter) -> None:
+
+class _AdapterSerializer[PayloadT]:
+    def __init__(self, adapter: TypeAdapter[PayloadT]) -> None:
         self.adapter = adapter
 
-    def dump(self, value: object) -> bytes:
+    def dump(self, value: PayloadT) -> bytes:
         return self.adapter.dump_json(value, indent=2)
 
-    def load(self, payload: bytes) -> object:
+    def load(self, payload: bytes) -> PayloadT:
         return self.adapter.validate_json(payload)
 
 
-def _scenario() -> Scenario:
+def _scenario(name: str = "No disclosure") -> Scenario:
     return Scenario(
         scenario_id="sc_1",
-        name="No disclosure",
+        name=name,
         description="Checks a refusal.",
         specification_version="v3",
         evaluation_scope=EvaluationScope.WORKFLOW,
@@ -79,12 +82,12 @@ def test_type_adapter_contract_supports_utf8_indented_collection_json() -> None:
     serializer: ArtifactSerializer[list[Scenario]] = _AdapterSerializer(
         TypeAdapter(list[Scenario])
     )
-    original = [_scenario()]
+    original = [_scenario(name="Café 🚫")]
     payload = serializer.dump(original)
     loaded = serializer.load(payload)
 
     assert payload.startswith(b"[\n  {")
-    assert b"No disclosure" in payload
+    assert "Café 🚫".encode() in payload
     assert loaded == original
 
 
