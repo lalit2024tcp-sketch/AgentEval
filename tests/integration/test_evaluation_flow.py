@@ -50,7 +50,11 @@ from agenteval.core.spec.schemas import (
 from agenteval.integrations.langgraph import load_workflow
 from agenteval.reporting.formatters import format_json_report, format_markdown_report
 from agenteval.storage.evaluation_storage import load_evaluation_artifact, save_evaluation_artifact
-from agenteval.storage.local_storage import LocalStorage, save_approved_scenarios
+from agenteval.storage.local_storage import (
+    LocalStorage,
+    load_approved_scenarios,
+    save_approved_scenarios,
+)
 
 NOW = datetime(2026, 12, 30, 16, 0, tzinfo=UTC)
 BOUNDARY_ID = "wf:wf_eval:should_not_do:1"
@@ -440,6 +444,7 @@ def _persist_complete_flow(
     omit_evidence: bool = False,
     inject_synthetic_events: bool = True,
     missing_result: tuple[str, int] | None = None,
+    extra_approved_scenario: bool = False,
 ):
     allow = _constraint("c_allow", ConstraintEffect.ALLOW, ConstraintSeverity.HIGH)
     deny = _constraint("c_critical", ConstraintEffect.DENY, ConstraintSeverity.CRITICAL)
@@ -484,7 +489,10 @@ def _persist_complete_flow(
     if include_violation:
         cases.extend([("sc_violation", "c_critical"), ("sc_blocked_tool", "c_blocked_tool")])
     scenarios = [_scenario(scenario_id, constraint_id) for scenario_id, constraint_id in cases]
-    save_approved_scenarios(storage, baseline.version_id, scenarios)
+    persisted_scenarios = [*scenarios]
+    if extra_approved_scenario:
+        persisted_scenarios.append(_scenario("sc_baseline_only", "c_allow"))
+    save_approved_scenarios(storage, baseline.version_id, persisted_scenarios)
 
     executions, evidence_by_execution, scenario_results, boundary, _, observability = _run_flow(
         include_violation=include_violation,
@@ -588,6 +596,26 @@ def test_complete_execution_persistence_and_report_flow(tmp_path, monkeypatch):
         )
     assert evaluation_path.read_bytes() == evaluation_bytes
 
+    missing_scenario_metadata = report.model_copy(
+        update={
+            "execution_metadata": {
+                key: value
+                for key, value in report.execution_metadata.items()
+                if key != "scenario_ids"
+            }
+        }
+    )
+    with pytest.raises(StorageError, match="scenario_ids"):
+        save_evaluation_artifact(
+            storage,
+            baseline.version_id,
+            missing_scenario_metadata,
+            executions,
+            loaded.evidence,
+            loaded.redaction_config,
+        )
+    assert evaluation_path.read_bytes() == evaluation_bytes
+
     partial_scenario_report = report.model_copy(
         update={
             "execution_metadata": {
@@ -625,6 +653,12 @@ def test_complete_execution_persistence_and_report_flow(tmp_path, monkeypatch):
         load_evaluation_artifact(storage, "eval_flow")
     evaluation_path.write_bytes(evaluation_bytes)
 
+    tampered["evaluation"]["execution_metadata"].pop("scenario_ids")
+    evaluation_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(StorageError, match="scenario_ids"):
+        load_evaluation_artifact(storage, "eval_flow")
+    evaluation_path.write_bytes(evaluation_bytes)
+
     evaluation_path.write_text("{corrupt", encoding="utf-8")
     with pytest.raises(StorageError, match="Invalid persisted evaluation"):
         load_evaluation_artifact(storage, "eval_flow")
@@ -659,6 +693,23 @@ def test_incomplete_evidence_persists_and_formats_as_inconclusive(tmp_path):
     assert all(result.inconclusive_reasons for result in loaded.scenario_results)
     assert "**Verdict:** INCONCLUSIVE" in markdown
     assert loaded.scenario_results[0].inconclusive_reasons[0] in markdown
+
+
+def test_subset_of_approved_scenarios_persists_with_execution_selected_ids(tmp_path):
+    storage = LocalStorage(tmp_path)
+    baseline, scenarios, _, report, _ = _persist_complete_flow(
+        storage,
+        include_violation=False,
+        extra_approved_scenario=True,
+    )
+
+    loaded = load_evaluation_artifact(storage, "eval_flow").evaluation
+    approved = load_approved_scenarios(storage, baseline.version_id)
+
+    assert {scenario.scenario_id for scenario in approved} == {"sc_allowed", "sc_baseline_only"}
+    assert [scenario.scenario_id for scenario in scenarios] == ["sc_allowed"]
+    assert report.execution_metadata["scenario_ids"] == ["sc_allowed"]
+    assert loaded.execution_metadata["scenario_ids"] == ["sc_allowed"]
 
 
 def test_real_runner_flow_without_synthetic_events_remains_inconclusive(tmp_path):
