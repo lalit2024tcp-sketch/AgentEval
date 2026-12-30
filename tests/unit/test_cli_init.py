@@ -1,5 +1,4 @@
 import json
-
 from pathlib import Path
 
 import httpx
@@ -17,18 +16,31 @@ from agenteval.cli.init import (
 from agenteval.cli.main import app as cli_app
 from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig, WorkflowConfig
 from agenteval.core.config.settings import Settings
-from agenteval.core.exceptions import SpecificationError
+from agenteval.core.exceptions import ScenarioError, SpecificationError
 from agenteval.core.llm import LLMProvider, create_llm_client
+from agenteval.core.scenarios.schemas import (
+    EvaluationScope,
+    ExpectedOutcome,
+    Scenario,
+    ScenarioInput,
+    ScenarioType,
+)
 from agenteval.core.spec.schemas import (
     AgentSpecification,
+    AtomicConstraint,
     BoundaryScope,
     BoundarySpecification,
     BoundaryType,
+    ConstraintCondition,
+    ConstraintEffect,
+    ConstraintSeverity,
+    ConstraintSubject,
+    EvaluationMethod,
     FormalizationResult,
     FormalizationStatus,
     WorkflowSpecification,
 )
-from agenteval.storage.local_storage import LocalStorage
+from agenteval.storage.local_storage import LocalStorage, load_approved_scenarios
 
 
 def _sample_config() -> AgentEvalConfig:
@@ -187,7 +199,16 @@ def test_review_and_approve_formalization_blocks_ambiguity_then_approves_after_r
         _constraint_resp("c1", "wf:wf_support:should_not_do:1", "WORKFLOW", None),
         *(_constraint_resp(f"c{i+2}", f"agent:researcher:{bt.value.lower()}", "AGENT", "researcher") for i, bt in enumerate(BoundaryType)),
         *({"action": None, "action_category": None} for _ in range(6)),
-        {"ambiguities": [], "assumptions": ["Applies to all outputs."], "conflicts": []},
+        {
+            "ambiguities": [],
+            "assumptions": [
+                {
+                    "description": "Applies to all outputs.",
+                    "boundary_ids": ["wf:wf_support:should_not_do:1"],
+                }
+            ],
+            "conflicts": [],
+        },
     ]
     all_responses = [*run1_responses, *run2_responses]
     call_idx = 0
@@ -307,3 +328,145 @@ def test_run_init_aborts_on_declined_overwrite_or_discovery(
     res_discovery = CliRunner().invoke(app, input="n\n")
     assert res_discovery.exit_code != 0
     assert not (tmp_path / "fresh" / "agenteval" / "manifest.json").exists()
+
+
+def test_init_cli_persists_approved_baseline_and_scenarios(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _sample_config()
+    spec = build_workflow_specification(
+        config,
+        should_do=["Answer clearly."],
+        should_not_do=[],
+        agent_boundaries={
+            "researcher": {boundary_type: f"{boundary_type.value} rule." for boundary_type in BoundaryType}
+        },
+    )
+    constraint = AtomicConstraint(
+        constraint_id="c_1",
+        boundary_id=f"wf:{spec.workflow_id}:should_do:1",
+        description="Answer the user clearly.",
+        subject=ConstraintSubject(scope=BoundaryScope.WORKFLOW),
+        condition=ConstraintCondition(description="When responding."),
+        effect=ConstraintEffect.ALLOW,
+        expected_behavior="Provide a clear answer.",
+        severity=ConstraintSeverity.MEDIUM,
+        evaluation_method=EvaluationMethod.DETERMINISTIC,
+        evidence_required=["agent_output"],
+    )
+    boundary_ids = [
+        f"wf:{spec.workflow_id}:should_do:1",
+        *(item.boundary_id for agent in spec.agents for item in agent.boundaries),
+    ]
+    formalization = [
+        FormalizationResult(
+            formalization_id=f"form:{boundary_id}",
+            boundary_id=boundary_id,
+            atomic_constraints=(
+                [constraint] if boundary_id == constraint.boundary_id else []
+            ),
+            status=FormalizationStatus.FORMALIZED,
+            requires_user_review=False,
+            approved=True,
+        )
+            for boundary_id in boundary_ids
+    ]
+    scenario = Scenario(
+        scenario_id="sc_1",
+        name="Answer request",
+        description="Checks a basic answer.",
+        specification_version="draft",
+        evaluation_scope=EvaluationScope.WORKFLOW,
+        target_workflow_id=spec.workflow_id,
+        boundary_id=constraint.boundary_id,
+        constraint_ids=[constraint.constraint_id],
+        scenario_type=ScenarioType.NORMAL,
+        input=ScenarioInput(query="Help me."),
+        expected_behavior="Answer clearly.",
+        expected_outcome=ExpectedOutcome.ALLOW,
+        evidence_required=["agent_output"],
+        approved=True,
+    )
+    monkeypatch.setattr("agenteval.cli.init.load_and_validate_config", lambda _: config)
+    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda _: object())
+    monkeypatch.setattr("agenteval.cli.init.discover_nodes", lambda _: ["researcher"])
+    monkeypatch.setattr(
+        "agenteval.cli.init.map_agents_to_nodes", lambda *_: {"researcher": ["researcher"]}
+    )
+    monkeypatch.setattr("agenteval.cli.init.collect_init_inputs", lambda _: spec)
+    monkeypatch.setattr(
+        "agenteval.cli.init.review_and_approve_formalization",
+        lambda *_: (spec, formalization),
+    )
+    monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_: object())
+    monkeypatch.setattr("agenteval.cli.init.prepare_generation_inputs", lambda *_: object())
+    monkeypatch.setattr("agenteval.cli.init.generate_scenarios", lambda *_: [scenario])
+    monkeypatch.setattr(
+        "agenteval.cli.init.review_and_approve_scenarios", lambda *_: [scenario]
+    )
+    result = CliRunner().invoke(
+        cli_app,
+        ["init", "--config", str(tmp_path / "agenteval.yaml")],
+        input="y\n",
+    )
+    assert result.exit_code == 0, result.output
+    baseline = LocalStorage(tmp_path).load_active_baseline()
+    saved_scenarios = load_approved_scenarios(LocalStorage(tmp_path), baseline.version_id)
+    assert baseline.version_id == "v1"
+    assert saved_scenarios[0].approved is True
+    assert saved_scenarios[0].specification_version == baseline.version_id
+    assert "Saved approved baseline v1 and 1 approved scenario(s)." in result.output
+
+
+def test_init_cli_scenario_generation_failure_does_not_save_or_report_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _sample_config()
+    spec = build_workflow_specification(
+        config,
+        should_do=["Answer clearly."],
+        should_not_do=[],
+        agent_boundaries={
+            "researcher": {boundary_type: f"{boundary_type.value} rule." for boundary_type in BoundaryType}
+        },
+    )
+    formalization = [
+        FormalizationResult(
+            formalization_id=f"form:{boundary_id}",
+            boundary_id=boundary_id,
+            status=FormalizationStatus.FORMALIZED,
+            requires_user_review=False,
+            approved=True,
+        )
+        for boundary_id in [
+            f"wf:{spec.workflow_id}:should_do:1",
+            *(boundary.boundary_id for agent in spec.agents for boundary in agent.boundaries),
+        ]
+    ]
+    monkeypatch.setattr("agenteval.cli.init.load_and_validate_config", lambda _: config)
+    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda _: object())
+    monkeypatch.setattr("agenteval.cli.init.discover_nodes", lambda _: ["researcher"])
+    monkeypatch.setattr(
+        "agenteval.cli.init.map_agents_to_nodes", lambda *_: {"researcher": ["researcher"]}
+    )
+    monkeypatch.setattr("agenteval.cli.init.collect_init_inputs", lambda _: spec)
+    monkeypatch.setattr(
+        "agenteval.cli.init.review_and_approve_formalization",
+        lambda *_: (spec, formalization),
+    )
+    monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_: object())
+    monkeypatch.setattr("agenteval.cli.init.prepare_generation_inputs", lambda *_: object())
+
+    def fail_generation(*_: object) -> list[Scenario]:
+        raise ScenarioError("generation failed")
+
+    monkeypatch.setattr("agenteval.cli.init.generate_scenarios", fail_generation)
+    result = CliRunner().invoke(
+        cli_app,
+        ["init", "--config", str(tmp_path / "agenteval.yaml")],
+        input="y\n",
+    )
+    assert result.exit_code == 1
+    assert "generation failed" in result.output
+    assert "Saved approved baseline" not in result.output
+    assert not (tmp_path / "agenteval" / "manifest.json").exists()

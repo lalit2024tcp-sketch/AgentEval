@@ -12,6 +12,7 @@ from agenteval.core.config import load_and_validate_config
 from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig
 from agenteval.core.exceptions import SpecificationError
 from agenteval.core.llm import LLMClient, LLMProvider, create_llm_client
+from agenteval.core.scenarios.generator import generate_scenarios, prepare_generation_inputs
 from agenteval.core.spec.formalizer import formalize_workflow_boundaries
 from agenteval.core.spec.schemas import (
     AgentSpecification,
@@ -26,7 +27,11 @@ from agenteval.core.spec.validator import validate_formalization, validate_speci
 from agenteval.integrations.langgraph.agent_mapper import map_agents_to_nodes
 from agenteval.integrations.langgraph.node_discovery import discover_nodes
 from agenteval.integrations.langgraph.workflow_loader import load_workflow
-from agenteval.storage.local_storage import ApprovedBaseline, LocalStorage
+from agenteval.storage.local_storage import (
+    ApprovedBaseline,
+    LocalStorage,
+    save_approved_scenarios,
+)
 
 
 def build_workflow_specification(
@@ -335,8 +340,23 @@ def run_init(
     spec = collect_init_inputs(config)
     client = llm_client or create_llm_client(provider)
     approved_spec, approved_results = review_and_approve_formalization(config, spec, client)
+
+    prepared = prepare_generation_inputs(approved_spec, approved_results)
+    candidates = generate_scenarios(prepared, client)
+    approved_scenarios = review_and_approve_scenarios(
+        candidates, approved_spec, approved_results
+    )
+
     baseline = storage.save_approved_baseline(config, approved_spec, approved_results)
-    typer.echo(f"Saved approved baseline {baseline.version_id}.")
+    versioned_scenarios = [
+        scenario.model_copy(update={"specification_version": baseline.version_id})
+        for scenario in approved_scenarios
+    ]
+    save_approved_scenarios(storage, baseline.version_id, versioned_scenarios)
+    typer.echo(
+        f"Saved approved baseline {baseline.version_id} and "
+        f"{len(versioned_scenarios)} approved scenario(s)."
+    )
     return baseline
 
 

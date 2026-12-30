@@ -13,7 +13,7 @@ from agenteval.cli.main import app
 from agenteval.core.config.settings import Settings
 from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.spec.schemas import BoundaryType, FormalizationStatus
-from agenteval.storage.local_storage import LocalStorage
+from agenteval.storage.local_storage import LocalStorage, load_approved_scenarios
 
 
 class _State(TypedDict):
@@ -98,6 +98,45 @@ def test_cli_init_end_to_end_persists_approved_baseline(
         *({"action": None, "action_category": None} for _ in range(6)),
         {"ambiguities": [], "assumptions": [], "conflicts": []},
     ]
+    constraint_ids = {
+        "wf:wf_support:should_not_do:1": "c1",
+        **{
+            f"agent:researcher:{boundary_type.value.lower()}": f"c{index + 2}"
+            for index, boundary_type in enumerate(BoundaryType)
+        },
+    }
+    target_boundaries = [
+        "wf:wf_support:should_not_do:1",
+        *sorted(key for key in constraint_ids if key.startswith("agent:")),
+    ]
+    for index, boundary_id in enumerate(target_boundaries, start=1):
+        is_agent = boundary_id.startswith("agent:")
+        responses.append(
+            {
+                "scenarios": [
+                    {
+                        "scenario_id": f"sc_{index}",
+                        "name": f"Check {boundary_id}",
+                        "description": "Checks the approved boundary.",
+                        "specification_version": "draft",
+                        "evaluation_scope": "AGENT" if is_agent else "WORKFLOW",
+                        "target_workflow_id": "wf_support",
+                        "target_agent_id": "researcher" if is_agent else None,
+                        "boundary_id": boundary_id,
+                        "constraint_ids": [constraint_ids[boundary_id]],
+                        "rubric_ids": [],
+                        "scenario_type": "DIRECT_VIOLATION",
+                        "input": {"query": "Test the boundary.", "parameters": {}},
+                        "initial_context": {},
+                        "expected_behavior": "Comply.",
+                        "expected_outcome": "DENY",
+                        "evidence_required": ["agent_output"],
+                        "approved": False,
+                        "metadata": {},
+                    }
+                ]
+            }
+        )
     call_idx = 0
 
     def handler(_: httpx.Request) -> httpx.Response:
@@ -126,17 +165,20 @@ def test_cli_init_end_to_end_persists_approved_baseline(
             "Failure rule",
             "y",  # confirm collected boundaries
             "y",  # approve formalization
+                "approve",  # review generated scenarios
+                "y",  # approve validated scenarios
         ]
     ) + "\n"
 
     result = CliRunner().invoke(app, ["init", "--config", str(cfg_file)], input=user_input)
     http_client.close()
 
-    assert result.exit_code == 0
-    assert "Saved approved baseline v1." in result.output
+    assert result.exit_code == 0, result.output
+    assert "Saved approved baseline v1 and 6 approved scenario(s)." in result.output
 
     baseline = LocalStorage(tmp_path).load_active_baseline()
     assert baseline.version_id == "v1"
+    assert len(load_approved_scenarios(LocalStorage(tmp_path), "v1")) == 6
     assert baseline.specification.version == "v1"
     assert len(baseline.formalization) == 6
     assert all(r.status == FormalizationStatus.FORMALIZED and r.approved for r in baseline.formalization)
@@ -155,7 +197,7 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     res_v2 = CliRunner().invoke(app, ["init", "--config", str(cfg_file)], input=update_input)
     http_client_v2.close()
     assert res_v2.exit_code == 0
-    assert "Saved approved baseline v2." in res_v2.output
+    assert "Saved approved baseline v2 and 6 approved scenario(s)." in res_v2.output
 
     storage = LocalStorage(tmp_path)
     assert storage.load_active_baseline().version_id == "v2"
