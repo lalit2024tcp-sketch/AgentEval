@@ -82,9 +82,15 @@ def evaluate_scenario(
             continue
         deterministic_constraint = constraint
         if constraint.evaluation_method == EvaluationMethod.HYBRID:
-            inconclusive_reasons.append(
-                f"Hybrid constraint {constraint_id} has no explicitly associated rubric for its qualitative component."
+            has_linked_rubric = any(
+                (rubric := rubric_map.get(rubric_id)) is not None
+                and rubric.boundary_id == constraint.boundary_id
+                for rubric_id in scenario.rubric_ids
             )
+            if not has_linked_rubric:
+                inconclusive_reasons.append(
+                    f"Hybrid constraint {constraint_id} has no linked rubric for its qualitative component."
+                )
             deterministic_constraint = constraint.model_copy(
                 update={"evaluation_method": EvaluationMethod.DETERMINISTIC}
             )

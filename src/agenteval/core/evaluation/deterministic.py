@@ -294,18 +294,11 @@ def evaluate_deterministic_constraint(
                 "Cannot confirm compliance when a constraint-relevant field is redacted.",
                 [],
             )
-        if has_obs_gaps:
-            return _result(
-                EvaluationStatus.INCONCLUSIVE,
-                "No prohibited action observed, but observability is incomplete.",
-                "Missing or partial observations cannot prove compliance with DENY constraint.",
-                [],
-            )
         return _result(
-            EvaluationStatus.PASS,
-            "No prohibited action observed under FULL observability.",
-            "Observable evidence shows compliance with DENY constraint.",
-            [ev.evidence_id for ev in matching_ev],
+            EvaluationStatus.INCONCLUSIVE,
+            "No prohibited action matched, but evaluation-wide observability cannot prove per-execution compliance.",
+            "Execution-specific coverage for the prohibited resource cannot be established.",
+            [],
         )
 
     if constraint.effect == ConstraintEffect.ALLOW:

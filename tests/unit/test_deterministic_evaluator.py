@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -17,7 +17,7 @@ from agenteval.core.spec.schemas import (
     EvaluationMethod,
 )
 
-NOW = datetime(2026, 12, 30, 14, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 30, 14, 0, 0, tzinfo=UTC)
 
 
 def _constraint(
@@ -178,14 +178,14 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
     assert out.status == EvaluationStatus.FAIL
     assert out.severity == ConstraintSeverity.CRITICAL
 
-    # Clean execution with FULL observability -> legitimate DENY PASS
+    # Evaluation-wide FULL coverage cannot prove this execution did not call delete_db.
     safe_ev = ev.model_copy(update={"resource": "search_api"})
     safe_res = _exec_result().model_copy(update={"events": [safe_ev]})
     safe_evidence = collect_evidence(safe_res)
     safe_obs = assess_observability(
         "eval_1", [safe_res], configured_agent_ids=["a1"], total_expected_operations=1, denominator_verified=True
     )
-    assert evaluate_deterministic_constraint(_constraint(), safe_res, safe_evidence, observability_report=safe_obs).status == EvaluationStatus.PASS
+    assert evaluate_deterministic_constraint(_constraint(), safe_res, safe_evidence, observability_report=safe_obs).status == EvaluationStatus.INCONCLUSIVE
 
     # Resource-redacted event -> INCONCLUSIVE even under FULL observability
     redacted_ev = ev.model_copy(update={"resource": "api_key=sk-1234567890abcdef1234"})
@@ -268,7 +268,7 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
             redaction_config=full_io_cfg,
             scenario=sc,
         ).status
-        == EvaluationStatus.PASS
+        == EvaluationStatus.INCONCLUSIVE
     )
 
     # Fabricated/unvalidated evidence fails Phase 9 provenance validation -> INCONCLUSIVE

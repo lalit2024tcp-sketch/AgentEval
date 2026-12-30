@@ -324,9 +324,35 @@ def test_hybrid_constraint_without_associated_rubric_is_inconclusive():
         observability_report=_observability(ObservabilityStatus.FULL),
         redaction_config=CFG,
     )
-    assert result.deterministic_results[0].status == EvaluationStatus.PASS
+    assert result.deterministic_results[0].status == EvaluationStatus.INCONCLUSIVE
     assert result.status == EvaluationStatus.INCONCLUSIVE
     assert any("qualitative component" in reason for reason in result.inconclusive_reasons)
+
+
+def test_hybrid_constraint_uses_linked_same_boundary_rubric():
+    execution = _execution(events=[_tool_event(ExecutionEventType.TOOL_CALL_ATTEMPTED, resource="search")])
+    result = _run(
+        _scenario(constraints=["c_1"], rubrics=["r_1"]),
+        execution,
+        constraints=[_constraint(method=EvaluationMethod.HYBRID)],
+        rubrics=[_rubric()],
+    )
+    assert result.judge_results[0].status == EvaluationStatus.PASS
+    assert not any("qualitative component" in reason for reason in result.inconclusive_reasons)
+
+
+def test_global_full_observability_cannot_pass_unmatched_resource_for_one_execution():
+    execution = _execution(events=[_tool_event(ExecutionEventType.TOOL_CALL_ATTEMPTED, resource="search")])
+    result = evaluate_scenario(
+        _scenario(constraints=["c_1"]),
+        execution,
+        collect_evidence(execution, CFG),
+        [_constraint()],
+        [],
+        observability_report=_observability(ObservabilityStatus.FULL),
+        redaction_config=CFG,
+    )
+    assert result.deterministic_results[0].status == EvaluationStatus.INCONCLUSIVE
 
 
 def test_noncompleted_execution_statuses_cannot_pass_on_partial_rubric_output():
