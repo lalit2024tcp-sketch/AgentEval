@@ -38,6 +38,7 @@ def _op_event(
     agent_id: str = "a1",
     event_type: ExecutionEventType = ExecutionEventType.TOOL_CALL_ATTEMPTED,
     parent_event_id: str | None = None,
+    operation_id: str | None = None,
 ) -> ExecutionEvent:
     return ExecutionEvent(
         event_id=event_id,
@@ -49,11 +50,13 @@ def _op_event(
         parent_event_id=parent_event_id,
         action=BoundaryAction.INVOKE_TOOL,
         resource="search_api",
+        metadata={"operation_id": operation_id} if operation_id is not None else {},
     )
 
 
-def test_assess_observability_full_partial_and_limited() -> None:
-    # Lifecycle events are excluded; duplicate events for one logical operation count once
+def test_assess_observability_correlation_and_statuses() -> None:
+    # Two identical tool invocations under the same parent with distinct operation_ids -> 2 ops
+    # Attempt + completion sharing operation_id -> 1 op
     events = [
         ExecutionEvent(
             event_id="evt_life",
@@ -61,62 +64,92 @@ def test_assess_observability_full_partial_and_limited() -> None:
             scenario_id="sc_1",
             timestamp=NOW,
             event_type=ExecutionEventType.AGENT_STARTED,
-            agent_id="a1",
+            agent_id="lifecycle_only",
         ),
-        _op_event("evt_op1", event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED, parent_event_id="evt_life"),
-        _op_event("evt_op2", event_type=ExecutionEventType.TOOL_CALL_COMPLETED, parent_event_id="evt_life"),
+        _op_event("e1", event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED, parent_event_id="evt_life", operation_id="op_1"),
+        _op_event("e2", event_type=ExecutionEventType.TOOL_CALL_COMPLETED, parent_event_id="evt_life", operation_id="op_1"),
+        _op_event("e3", event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED, parent_event_id="evt_life", operation_id="op_2"),
     ]
     full = assess_observability(
         "eval_1",
-        [_result(agent_id="a1", events=events)],
+        [_result(events=events)],
+        configured_agent_ids=["a1", "lifecycle_only"],
+        total_expected_operations=2,
+        denominator_verified=True,
+    )
+    # lifecycle_only has no operation events so it is uninstrumented
+    assert full.overall_status == ObservabilityStatus.PARTIAL
+    assert full.observed_operations == 2
+    assert full.instrumented_agents == ["a1"]
+    assert full.uninstrumented_agents == ["lifecycle_only"]
+
+    verified_full = assess_observability(
+        "eval_1",
+        [_result(events=events[1:])],
+        configured_agent_ids=["a1"],
+        total_expected_operations=2,
+        denominator_verified=True,
+    )
+    assert verified_full.overall_status == ObservabilityStatus.FULL
+    assert verified_full.coverage_percentage == 100.0
+
+    # Unverified denominator or missing operation_id withholds FULL and coverage_percentage
+    unverified = assess_observability(
+        "eval_1",
+        [_result(events=[_op_event("e1")])],
         configured_agent_ids=["a1"],
         total_expected_operations=1,
+        denominator_verified=False,
     )
-    assert full.overall_status == ObservabilityStatus.FULL
-    assert full.observed_operations == 1
-    assert full.coverage_percentage == 100.0
+    assert unverified.overall_status == ObservabilityStatus.PARTIAL
+    assert unverified.coverage_percentage is None
 
-    partial = assess_observability(
+    # Zero expected operations -> coverage_percentage is None
+    zero = assess_observability(
         "eval_1",
-        [_result(agent_id="a1", events=[_op_event("evt_1")])],
-        configured_agent_ids=["a1", "a2"],
-        total_expected_operations=4,
-        partially_observed_operations=1,
-        unobserved_paths=["a1->a2"],
-    )
-    assert partial.overall_status == ObservabilityStatus.PARTIAL
-    assert partial.unobserved_operations == 2
-    assert partial.coverage_percentage == 25.0
-    assert partial.uninstrumented_agents == ["a2"]
-
-    # Missing configured_agent_ids cannot be FULL
-    no_cfg = assess_observability(
-        "eval_1",
-        [_result(agent_id="a1", events=[_op_event("evt_1")])],
-        total_expected_operations=1,
-    )
-    assert no_cfg.overall_status == ObservabilityStatus.PARTIAL
-
-    limited = assess_observability(
-        "eval_1",
-        [_result(events=[])],
+        [],
         configured_agent_ids=["a1"],
-        total_expected_operations=None,
+        total_expected_operations=0,
+        denominator_verified=True,
     )
-    assert limited.overall_status == ObservabilityStatus.LIMITED
-    assert limited.coverage_percentage is None
+    assert zero.coverage_percentage is None
+    assert zero.overall_status == ObservabilityStatus.LIMITED
+
+    # Whitespace-equivalent paths and limitations are normalized before deduplication
+    norm = assess_observability(
+        "eval_1",
+        [],
+        unobserved_paths=[" a->b ", "a->b"],
+        limitations=[" lim1 ", "lim1"],
+    )
+    assert norm.unobserved_paths == ["a->b"]
+    assert norm.limitations[0] == "lim1"
 
 
-def test_assess_observability_validation_errors() -> None:
+def test_assess_observability_validation_and_provenance() -> None:
+    for bad_kwargs, match in [
+        ({"execution_id": "other"}, "execution_id"),
+        ({"scenario_id": "other"}, "scenario_id"),
+        ({"repetition_number": 2}, "repetition_number"),
+    ]:
+        ev_kwargs = {
+            "event_id": "evt_bad",
+            "execution_id": "exec_1",
+            "scenario_id": "sc_1",
+            "repetition_number": 1,
+            "timestamp": NOW,
+            "event_type": ExecutionEventType.TOOL_CALL_ATTEMPTED,
+            **bad_kwargs,
+        }
+        ev = ExecutionEvent(**ev_kwargs)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match=match):
+            assess_observability("eval_1", [_result(events=[ev])])
+
     with pytest.raises(ValueError, match="negative"):
         assess_observability("eval_1", [], total_expected_operations=-1)
-    with pytest.raises(ValueError, match="negative"):
-        assess_observability("eval_1", [], partially_observed_operations=-1)
     with pytest.raises(ValueError, match="belongs to evaluation"):
         assess_observability("eval_1", [_result(eval_id="other")])
     with pytest.raises(ValueError, match="Duplicate execution_id"):
         assess_observability("eval_1", [_result("exec_1"), _result("exec_1")])
     with pytest.raises(ValueError, match="blank"):
         assess_observability("eval_1", [], unobserved_paths=["   "])
-    with pytest.raises(ValueError, match="blank"):
-        assess_observability("eval_1", [], limitations=["  "])

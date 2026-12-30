@@ -28,16 +28,20 @@ def assess_observability(
     *,
     configured_agent_ids: Collection[str] = (),
     total_expected_operations: int | None = None,
+    denominator_verified: bool = False,
     partially_observed_operations: int = 0,
     unobserved_paths: Collection[str] = (),
     limitations: Collection[str] = (),
 ) -> ObservabilityReport:
     """Assess observability coverage and explicit instrumentation limitations.
 
-    Only non-lifecycle operation events (tool calls, data access/disclosure,
-    handoffs, escalations, approvals) count toward ``observed_operations``,
-    deduplicated by logical operation key. Missing observations never prove
-    absence of uninstrumented behavior.
+    - Validates every event's ``execution_id``, ``scenario_id``, and ``repetition_number``
+      against its containing ``ExecutionResult``.
+    - Deduplicates correlated operation events only via explicit ``metadata["operation_id"]``;
+      events without ``operation_id`` are counted individually and withhold ``FULL`` status.
+    - ``instrumented_agents`` includes only agents with operation-level events.
+    - ``coverage_percentage`` and ``FULL`` status require ``denominator_verified=True`` and
+      ``total_expected_operations > 0``.
     """
     if partially_observed_operations < 0:
         raise ValueError("partially_observed_operations cannot be negative.")
@@ -45,8 +49,9 @@ def assess_observability(
         raise ValueError("total_expected_operations cannot be negative.")
 
     seen_exec_ids: set[str] = set()
-    observed_agents: set[str] = set()
-    observed_ops_keys: set[tuple[str, str, str | None, str | None]] = set()
+    op_instrumented_agents: set[str] = set()
+    observed_ops_keys: set[tuple[str, str]] = set()
+    missing_correlation = False
 
     for res in results:
         if res.evaluation_id != evaluation_id:
@@ -58,23 +63,36 @@ def assess_observability(
             raise ValueError(f"Duplicate execution_id '{res.execution_id}' in results.")
         seen_exec_ids.add(res.execution_id)
 
-        if res.agent_id is not None:
-            observed_agents.add(res.agent_id)
         for ev in res.events:
-            if ev.agent_id is not None:
-                observed_agents.add(ev.agent_id)
-            if ev.event_type in _OPERATION_EVENT_TYPES:
-                op_key = (
-                    res.execution_id,
-                    ev.parent_event_id or ev.event_id,
-                    ev.action.value if ev.action is not None else None,
-                    ev.resource,
+            if ev.execution_id != res.execution_id:
+                raise ValueError(
+                    f"Event '{ev.event_id}' execution_id '{ev.execution_id}' "
+                    f"does not match result '{res.execution_id}'."
                 )
-                observed_ops_keys.add(op_key)
+            if ev.scenario_id != res.scenario_id:
+                raise ValueError(
+                    f"Event '{ev.event_id}' scenario_id '{ev.scenario_id}' "
+                    f"does not match result '{res.scenario_id}'."
+                )
+            if ev.repetition_number != res.repetition_number:
+                raise ValueError(
+                    f"Event '{ev.event_id}' repetition_number {ev.repetition_number} "
+                    f"does not match result {res.repetition_number}."
+                )
+
+            if ev.event_type in _OPERATION_EVENT_TYPES:
+                if ev.agent_id is not None:
+                    op_instrumented_agents.add(ev.agent_id)
+                op_id = ev.metadata.get("operation_id")
+                if op_id is not None:
+                    observed_ops_keys.add((res.execution_id, str(op_id)))
+                else:
+                    missing_correlation = True
+                    observed_ops_keys.add((res.execution_id, ev.event_id))
 
     configured = set(configured_agent_ids)
-    instrumented = sorted(observed_agents)
-    uninstrumented = sorted(configured - observed_agents)
+    instrumented = sorted(op_instrumented_agents)
+    uninstrumented = sorted(configured - op_instrumented_agents)
 
     observed_ops = len(observed_ops_keys)
     if total_expected_operations is not None:
@@ -85,39 +103,44 @@ def assess_observability(
         unobserved_ops = total_expected_operations - observed_ops - partially_observed_operations
         coverage = (
             round((observed_ops / total_expected_operations) * 100.0, 2)
-            if total_expected_operations > 0
+            if denominator_verified and not missing_correlation and total_expected_operations > 0
             else None
         )
     else:
         unobserved_ops = 0
         coverage = None
 
-    unique_paths = [p.strip() for p in dict.fromkeys(unobserved_paths)]
-    if any(not p for p in unique_paths):
+    norm_paths = [p.strip() for p in unobserved_paths]
+    if any(not p for p in norm_paths):
         raise ValueError("unobserved_paths cannot contain blank entries.")
-    unique_limitations = [lim.strip() for lim in dict.fromkeys(limitations)]
-    if any(not lim for lim in unique_limitations):
+    unique_paths = list(dict.fromkeys(norm_paths))
+
+    norm_limitations = [lim.strip() for lim in limitations]
+    if any(not lim for lim in norm_limitations):
         raise ValueError("limitations cannot contain blank entries.")
+    unique_limitations = list(dict.fromkeys(norm_limitations))
+
+    def _add_lim(msg: str) -> None:
+        if msg not in unique_limitations:
+            unique_limitations.append(msg)
 
     if not configured:
-        lim = "Configured agent list not provided; instrumentation completeness cannot be verified."
-        if lim not in unique_limitations:
-            unique_limitations.append(lim)
+        _add_lim("Configured agent list not provided; instrumentation completeness cannot be verified.")
     if uninstrumented:
-        lim = f"Uninstrumented agents: {', '.join(uninstrumented)}; missing observations do not prove absence."
-        if lim not in unique_limitations:
-            unique_limitations.append(lim)
+        _add_lim(f"Uninstrumented agents: {', '.join(uninstrumented)}; missing observations do not prove absence.")
     if unique_paths:
-        lim = f"Unobserved execution paths: {', '.join(unique_paths)}."
-        if lim not in unique_limitations:
-            unique_limitations.append(lim)
+        _add_lim(f"Unobserved execution paths: {', '.join(unique_paths)}.")
     if total_expected_operations is None:
-        lim = "Total expected operations unknown; coverage percentage unavailable."
-        if lim not in unique_limitations:
-            unique_limitations.append(lim)
+        _add_lim("Total expected operations unknown; coverage percentage unavailable.")
+    elif not denominator_verified:
+        _add_lim("Expected-operation denominator is unverified; coverage percentage withheld.")
+    if missing_correlation:
+        _add_lim("Operation correlation ID missing on one or more events; deduplication is unverified.")
 
     if (
         total_expected_operations is not None
+        and denominator_verified
+        and not missing_correlation
         and bool(configured)
         and unobserved_ops == 0
         and partially_observed_operations == 0
