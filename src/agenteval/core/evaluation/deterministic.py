@@ -164,17 +164,24 @@ def evaluate_deterministic_constraint(
     matching_ev = [ev for ev in scoped_ev if ev.evidence_type == target_ev_type]
 
     placeholder = (redaction_config or RedactionConfig()).redaction_placeholder.lower()
-    present_types = {
-        ev.evidence_type
+    usable_supporting = [
+        ev
         for ev in scoped_ev
-        if ev.evidence_type != EvidenceType.AGENT_OUTPUT or ev.content is not None
-    }
+        if ev.evidence_type != target_ev_type
+        and (ev.evidence_type != EvidenceType.AGENT_OUTPUT or ev.content is not None)
+        and (
+            constraint.subject.scope != BoundaryScope.AGENT
+            or constraint.subject.agent_id is None
+            or ev.agent_id == constraint.subject.agent_id
+        )
+    ]
+    present_types = {ev.evidence_type for ev in usable_supporting}
     missing_req = [t.value for t in required_types if t != target_ev_type and t not in present_types]
     if missing_req:
         return _result(
             EvaluationStatus.INCONCLUSIVE,
-            f"Missing or uncaptured required evidence categories: {missing_req}.",
-            "Required supporting evidence category is unavailable.",
+            f"Missing, uncaptured, or unrelated required evidence categories: {missing_req}.",
+            "Required supporting evidence category is unavailable or unrelated.",
             [],
         )
 
@@ -190,11 +197,25 @@ def evaluate_deterministic_constraint(
         if not isinstance(ev.content, dict):
             unmatchable_redacted = True
             continue
-        if ev.content.get("action") != action_val:
+        ev_action = ev.content.get("action")
+        if not isinstance(ev_action, str) or not ev_action:
+            unmatchable_redacted = True
+            continue
+        if ev_action != action_val:
             continue
         if resource_kw is not None:
             res = ev.content.get("resource")
-            if not isinstance(res, str) or placeholder in res.lower():
+            ev_placeholder = ev.content.get("redaction_placeholder")
+            active_ph = (
+                ev_placeholder.lower()
+                if isinstance(ev_placeholder, str) and ev_placeholder
+                else placeholder
+            )
+            if (
+                not isinstance(res, str)
+                or ev.content.get("redacted") is True
+                or active_ph in res.lower()
+            ):
                 unmatchable_redacted = True
                 continue
             if res.strip().lower() != resource_kw:

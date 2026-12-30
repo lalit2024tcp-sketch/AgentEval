@@ -211,3 +211,22 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
         ).status
         == EvaluationStatus.INCONCLUSIVE
     )
+
+    # Missing/malformed action in target evidence -> INCONCLUSIVE (never DENY PASS)
+    malformed_ev = Evidence(
+        evidence_id="ev_malformed",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        agent_id="a1",
+        evidence_type=EvidenceType.TOOL_CALL,
+        description="Malformed tool call",
+        content={"resource": "search_api"},
+        source="execution_event",
+        timestamp=NOW,
+    )
+    assert (
+        evaluate_deterministic_constraint(
+            _constraint(), res, [malformed_ev], observability_report=obs
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
