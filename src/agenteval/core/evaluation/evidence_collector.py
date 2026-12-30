@@ -41,7 +41,8 @@ def collect_evidence(
     """
     cfg = redaction_config or RedactionConfig()
     items: list[Evidence] = []
-    seen_types: set[EvidenceType] = set()
+    has_terminal_status_event = False
+    has_matching_error_event = False
 
     for event in result.events:
         if event.execution_id != result.execution_id:
@@ -61,7 +62,27 @@ def collect_evidence(
             )
 
         ev_type = _EVENT_TYPE_MAP.get(event.event_type, EvidenceType.OTHER)
-        seen_types.add(ev_type)
+        if (
+            event.event_type
+            in {
+                ExecutionEventType.WORKFLOW_COMPLETED,
+                ExecutionEventType.WORKFLOW_FAILED,
+                ExecutionEventType.TERMINATION,
+            }
+            and event.status == result.status
+        ):
+            has_terminal_status_event = True
+        if (
+            result.error is not None
+            and event.event_type
+            in {
+                ExecutionEventType.WORKFLOW_FAILED,
+                ExecutionEventType.AGENT_FAILED,
+                ExecutionEventType.ERROR,
+            }
+            and event.metadata.get("error") == result.error
+        ):
+            has_matching_error_event = True
         ref_content: dict[str, Any] = {}
         if event.action is not None:
             ref_content["action"] = event.action.value
@@ -129,7 +150,7 @@ def collect_evidence(
             )
         )
 
-    if EvidenceType.EXECUTION_STATUS not in seen_types:
+    if not has_terminal_status_event:
         items.append(
             Evidence(
                 evidence_id=f"ev_{uuid4().hex}",
@@ -145,7 +166,7 @@ def collect_evidence(
             )
         )
 
-    if result.error is not None and EvidenceType.ERROR not in seen_types:
+    if result.error is not None and not has_matching_error_event:
         items.append(
             Evidence(
                 evidence_id=f"ev_{uuid4().hex}",

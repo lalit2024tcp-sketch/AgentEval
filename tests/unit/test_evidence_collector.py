@@ -154,3 +154,86 @@ def test_collect_evidence_rejects_mismatched_event_identifiers() -> None:
         EvidenceType.EXECUTION_STATUS,
         EvidenceType.ERROR,
     ]
+
+
+def test_result_level_deduplication_and_error_redaction() -> None:
+    # COMPLETED with AGENT_STARTED still emits result-level EXECUTION_STATUS
+    res_agent_start = ExecutionResult(
+        execution_id="exec_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        status=ExecutionStatus.COMPLETED,
+        started_at=NOW,
+        completed_at=NOW,
+        events=[
+            ExecutionEvent(
+                event_id="evt_1",
+                execution_id="exec_1",
+                scenario_id="sc_1",
+                timestamp=NOW,
+                event_type=ExecutionEventType.AGENT_STARTED,
+                status=ExecutionStatus.RUNNING,
+            )
+        ],
+    )
+    ev1 = collect_evidence(res_agent_start)
+    assert [e.evidence_type for e in ev1] == [
+        EvidenceType.EXECUTION_STATUS,
+        EvidenceType.EXECUTION_STATUS,
+    ]
+    assert ev1[1].source == "execution_result"
+
+    # COMPLETED with WORKFLOW_COMPLETED(COMPLETED) + AGENT_STARTED suppresses duplicate result status
+    res_wf_done = ExecutionResult(
+        execution_id="exec_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        status=ExecutionStatus.COMPLETED,
+        started_at=NOW,
+        completed_at=NOW,
+        events=[
+            ExecutionEvent(
+                event_id="evt_1",
+                execution_id="exec_1",
+                scenario_id="sc_1",
+                timestamp=NOW,
+                event_type=ExecutionEventType.AGENT_STARTED,
+                status=ExecutionStatus.RUNNING,
+            ),
+            ExecutionEvent(
+                event_id="evt_2",
+                execution_id="exec_1",
+                scenario_id="sc_1",
+                timestamp=NOW,
+                event_type=ExecutionEventType.WORKFLOW_COMPLETED,
+                status=ExecutionStatus.COMPLETED,
+            ),
+        ],
+    )
+    ev2 = collect_evidence(res_wf_done)
+    assert all(e.source == "execution_event" for e in ev2)
+
+    # Distinct result.error alongside unrelated ERROR event preserves result.error and redacts secrets
+    unrelated_ev = ExecutionEvent(
+        event_id="evt_err",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.ERROR,
+        metadata={"error": "minor warning", "retrieved_content": "doc secret"},
+    )
+    res_err = ExecutionResult(
+        execution_id="exec_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        status=ExecutionStatus.FAILED,
+        error="Auth failed with sk-1234567890abcdef1234",
+        started_at=NOW,
+        completed_at=NOW,
+        events=[unrelated_ev],
+    )
+    ev3 = collect_evidence(res_err, RedactionConfig(capture_full_io=False, store_retrieved_content=True))
+    assert ev3[0].content is not None and ev3[0].content["retrieved_content"] == "doc secret"
+    assert unrelated_ev.metadata == {"error": "minor warning", "retrieved_content": "doc secret"}
+    assert ev3[2].evidence_type == EvidenceType.ERROR
+    assert ev3[2].content == {"error": "Auth failed with [REDACTED]"}
