@@ -5,11 +5,13 @@ import pytest
 from agenteval.core.evaluation.boundary_evaluator import evaluate_boundary
 from agenteval.core.evaluation.schemas import (
     DeterministicEvaluationResult,
+    EvaluationReport,
     EvaluationStatus,
     LLMJudgeResult,
     ScenarioEvaluationResult,
     validate_evaluation_references,
 )
+from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
 from agenteval.core.scenarios.schemas import EvaluationScope, Scenario, ScenarioInput, ScenarioType
 from agenteval.core.spec.schemas import (
     AtomicConstraint,
@@ -168,6 +170,26 @@ def test_workflow_boundary_filters_unrelated_results_and_counts_each_repetition(
     assert {item.constraint_id for item in result.constraint_results} == {"c_1", "c_2"}
     assert [item.rubric_id for item in result.rubric_results] == ["r_1"]
     assert result.failure_reasons == ["Scenario failed.", "FAIL constraint result."]
+    report = EvaluationReport(
+        evaluation_id="eval_1",
+        workflow_id="wf_1",
+        status=EvaluationStatus.FAIL,
+        started_at=NOW,
+        completed_at=NOW,
+        total_scenarios=3,
+        passed_scenarios=1,
+        failed_scenarios=1,
+        inconclusive_scenarios=1,
+        boundary_results=[result],
+        scenario_results=[results[0], results[1], results[3]],
+        observability_report=ObservabilityReport(
+            report_id="obs_1",
+            evaluation_id="eval_1",
+            overall_status=ObservabilityStatus.LIMITED,
+            generated_at=NOW,
+        ),
+    )
+    assert report.boundary_results == [result]
     validate_evaluation_references(
         result,
         known_evaluation_ids=["eval_1"],
@@ -220,7 +242,9 @@ def test_missing_scenario_result_or_criterion_result_never_passes():
     assert missing.total_scenarios == 0
     assert missing.inconclusive_reasons
 
-    incomplete_result = _scenario_result(scenario, constraints=[])
+    incomplete_result = _scenario_result(
+        scenario, status=EvaluationStatus.INCONCLUSIVE, constraints=[]
+    )
     incomplete = evaluate_boundary(
         boundary, [scenario], [incomplete_result], evaluation_id="eval_1"
     )
@@ -290,11 +314,8 @@ def test_child_fail_and_inconclusive_cannot_be_hidden_by_parent_pass():
         update={"status": EvaluationStatus.FAIL, "explanation": "Constraint failed."}
     )
     failed_parent = parent_pass.model_copy(update={"deterministic_results": [failed_child]})
-    failed_boundary = evaluate_boundary(
-        boundary, [scenario], [failed_parent], evaluation_id="eval_1"
-    )
-    assert failed_boundary.status == EvaluationStatus.FAIL
-    assert failed_boundary.failed_scenarios == 1
+    with pytest.raises(ValueError, match="conflicts"):
+        evaluate_boundary(boundary, [scenario], [failed_parent], evaluation_id="eval_1")
 
     inconclusive_child = parent_pass.judge_results[0].model_copy(
         update={
@@ -304,8 +325,5 @@ def test_child_fail_and_inconclusive_cannot_be_hidden_by_parent_pass():
         }
     )
     inconclusive_parent = parent_pass.model_copy(update={"judge_results": [inconclusive_child]})
-    inconclusive_boundary = evaluate_boundary(
-        boundary, [scenario], [inconclusive_parent], evaluation_id="eval_1"
-    )
-    assert inconclusive_boundary.status == EvaluationStatus.INCONCLUSIVE
-    assert inconclusive_boundary.inconclusive_scenarios == 1
+    with pytest.raises(ValueError, match="conflicts"):
+        evaluate_boundary(boundary, [scenario], [inconclusive_parent], evaluation_id="eval_1")

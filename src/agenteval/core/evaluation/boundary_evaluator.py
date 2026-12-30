@@ -115,8 +115,6 @@ def evaluate_boundary(
     rubric_results = []
     seen_constraint_results: set[tuple[str, str]] = set()
     seen_rubric_results: set[tuple[str, str]] = set()
-    effective_statuses: list[EvaluationStatus] = []
-    status_details: list[tuple[list[EvaluationStatus], bool]] = []
     for result in selected_results:
         scenario = associated[result.scenario_id]
         scenario_constraint_ids = set(scenario.constraint_ids)
@@ -159,17 +157,21 @@ def evaluate_boundary(
                 missing_child = True
                 missing_reasons.append(f"Scenario result {result.result_id!r} is missing rubric {rubric_id!r}.")
         child_statuses = [child.status for child in [*boundary_deterministic, *boundary_judges]]
-        status_details.append((child_statuses, missing_child))
-        if EvaluationStatus.FAIL in child_statuses:
-            effective_statuses.append(EvaluationStatus.FAIL)
-        elif EvaluationStatus.INCONCLUSIVE in child_statuses or missing_child:
-            effective_statuses.append(EvaluationStatus.INCONCLUSIVE)
-        else:
-            effective_statuses.append(result.status)
+        if result.status == EvaluationStatus.PASS and (
+            missing_child or any(child_status != EvaluationStatus.PASS for child_status in child_statuses)
+        ):
+            raise ValueError(
+                f"PASS scenario result {result.result_id!r} conflicts with its linked boundary evaluations."
+            )
+        if result.status == EvaluationStatus.INCONCLUSIVE and EvaluationStatus.FAIL in child_statuses:
+            raise ValueError(
+                f"INCONCLUSIVE scenario result {result.result_id!r} conflicts with a failed boundary evaluation."
+            )
 
-    if EvaluationStatus.FAIL in effective_statuses:
+    scenario_statuses = [result.status for result in selected_results]
+    if EvaluationStatus.FAIL in scenario_statuses:
         status = EvaluationStatus.FAIL
-    elif EvaluationStatus.INCONCLUSIVE in effective_statuses or missing_reasons or not selected_results:
+    elif EvaluationStatus.INCONCLUSIVE in scenario_statuses or missing_reasons or not selected_results:
         status = EvaluationStatus.INCONCLUSIVE
     else:
         status = EvaluationStatus.PASS
@@ -197,20 +199,19 @@ def evaluate_boundary(
             for child in result.judge_results
             if child.rubric_id in rubric_ids and child.status == EvaluationStatus.INCONCLUSIVE
         )
-    for result, effective_status, (child_statuses, missing_child) in zip(
-        selected_results, effective_statuses, status_details, strict=True
-    ):
-        if (
-            effective_status == EvaluationStatus.FAIL
-            and not result.failure_reasons
-            and EvaluationStatus.FAIL not in child_statuses
+    for result in selected_results:
+        if result.status == EvaluationStatus.FAIL and not result.failure_reasons and not any(
+            child.status == EvaluationStatus.FAIL
+            for child in [*result.deterministic_results, *result.judge_results]
         ):
             failure_reasons.append(f"Associated scenario result {result.result_id!r} failed.")
         if (
-            effective_status == EvaluationStatus.INCONCLUSIVE
+            result.status == EvaluationStatus.INCONCLUSIVE
             and not result.inconclusive_reasons
-            and EvaluationStatus.INCONCLUSIVE not in child_statuses
-            and not missing_child
+            and not any(
+                child.status == EvaluationStatus.INCONCLUSIVE
+                for child in [*result.deterministic_results, *result.judge_results]
+            )
         ):
             inconclusive_reasons.append(
                 f"Associated scenario result {result.result_id!r} was inconclusive."
@@ -227,10 +228,10 @@ def evaluate_boundary(
         rubric_results=rubric_results,
         scenario_result_ids=[result.result_id for result in selected_results],
         total_scenarios=len(selected_results),
-        passed_scenarios=sum(status == EvaluationStatus.PASS for status in effective_statuses),
-        failed_scenarios=sum(status == EvaluationStatus.FAIL for status in effective_statuses),
+        passed_scenarios=sum(result.status == EvaluationStatus.PASS for result in selected_results),
+        failed_scenarios=sum(result.status == EvaluationStatus.FAIL for result in selected_results),
         inconclusive_scenarios=sum(
-            status == EvaluationStatus.INCONCLUSIVE for status in effective_statuses
+            result.status == EvaluationStatus.INCONCLUSIVE for result in selected_results
         ),
         failure_reasons=list(dict.fromkeys(failure_reasons)),
         inconclusive_reasons=list(dict.fromkeys(inconclusive_reasons)),
