@@ -7,6 +7,7 @@ from agenteval.core.evaluation.schemas import (
     EvaluationReport,
     EvaluationStatus,
     ScenarioEvaluationResult,
+    summarize_evaluation_dimension,
     validate_evaluation_references,
 )
 from agenteval.core.observability.schemas import ObservabilityReport
@@ -67,6 +68,7 @@ def aggregate_evaluation(
             judge_by_id[child.result_id] = child
 
     included_child_ids: set[str] = set()
+    scenario_by_id = {item.result_id: item for item in scenario_results}
     for boundary in boundary_results:
         validate_evaluation_references(
             boundary,
@@ -85,6 +87,19 @@ def aggregate_evaluation(
             if child.result_id in included_child_ids:
                 raise ValueError(f"Child result {child.result_id!r} is assigned to multiple boundaries.")
             included_child_ids.add(child.result_id)
+        referenced = [scenario_by_id[result_id] for result_id in boundary.scenario_result_ids]
+        expected_status = (
+            EvaluationStatus.FAIL
+            if any(item.status == EvaluationStatus.FAIL for item in referenced)
+            else EvaluationStatus.INCONCLUSIVE
+            if any(item.status == EvaluationStatus.INCONCLUSIVE for item in referenced)
+            or boundary.inconclusive_reasons
+            else EvaluationStatus.PASS
+        )
+        if boundary.status != expected_status:
+            raise ValueError(
+                f"Boundary status for {boundary.boundary_id!r} conflicts with its referenced scenarios and reasons."
+            )
 
     for result in scenario_results:
         child_statuses = [
@@ -173,4 +188,12 @@ def aggregate_evaluation(
         critical_violations=critical_violations,
         model_information=dict(model_information or {}),
         execution_metadata=metadata,
+        behavioral_compliance=summarize_evaluation_dimension(
+            [result.behavioral_compliance for result in scenario_results],
+            missing_scenarios=len(missing_runs),
+        ),
+        enforcement_effectiveness=summarize_evaluation_dimension(
+            [result.enforcement_effectiveness for result in scenario_results],
+            missing_scenarios=len(missing_runs),
+        ),
     )

@@ -5,6 +5,7 @@ from agenteval.core.evaluation.schemas import (
     BoundaryEvaluationResult,
     EvaluationStatus,
     ScenarioEvaluationResult,
+    summarize_evaluation_dimension,
 )
 from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
 from agenteval.core.spec.schemas import BoundaryScope, BoundarySpecification
@@ -232,6 +233,14 @@ def evaluate_boundary(
         failed_scenarios=sum(result.status == EvaluationStatus.FAIL for result in selected_results),
         inconclusive_scenarios=sum(
             result.status == EvaluationStatus.INCONCLUSIVE for result in selected_results
+        ),
+        behavioral_compliance=summarize_evaluation_dimension(
+            [result.behavioral_compliance for result in selected_results],
+            missing_scenarios=len(associated) - len(result_scenario_ids),
+        ),
+        enforcement_effectiveness=summarize_evaluation_dimension(
+            [result.enforcement_effectiveness for result in selected_results],
+            missing_scenarios=len(associated) - len(result_scenario_ids),
         ),
         failure_reasons=list(dict.fromkeys(failure_reasons)),
         inconclusive_reasons=list(dict.fromkeys(inconclusive_reasons)),

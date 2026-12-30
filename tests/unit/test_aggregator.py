@@ -9,6 +9,7 @@ from agenteval.core.evaluation.schemas import (
     EvaluationStatus,
     LLMJudgeResult,
     ScenarioEvaluationResult,
+    summarize_evaluation_dimension,
 )
 from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
 from agenteval.core.spec.schemas import BoundaryType, ConstraintSeverity
@@ -86,6 +87,12 @@ def _boundary(boundary_id, results, status):
         passed_scenarios=sum(result.status == EvaluationStatus.PASS for result in results),
         failed_scenarios=sum(result.status == EvaluationStatus.FAIL for result in results),
         inconclusive_scenarios=sum(result.status == EvaluationStatus.INCONCLUSIVE for result in results),
+        behavioral_compliance=summarize_evaluation_dimension(
+            [result.behavioral_compliance for result in results]
+        ),
+        enforcement_effectiveness=summarize_evaluation_dimension(
+            [result.enforcement_effectiveness for result in results]
+        ),
     )
 
 
@@ -141,6 +148,39 @@ def test_aggregates_mixed_verdicts_and_preserves_critical_and_high_failures():
     assert report.scenario_results[3].behavioral_compliance == EvaluationStatus.PASS
     assert report.scenario_results[3].enforcement_effectiveness == EvaluationStatus.INCONCLUSIVE
     assert high_fail.deterministic_results[0].severity == ConstraintSeverity.HIGH
+    assert report.behavioral_compliance.status == EvaluationStatus.FAIL
+    assert report.enforcement_effectiveness.status == EvaluationStatus.INCONCLUSIVE
+
+
+def test_aggregates_behavior_and_enforcement_independently():
+    failed_behavior = _scenario_result(
+        "sc_behavior_fail", EvaluationStatus.FAIL, behavioral=EvaluationStatus.FAIL,
+        enforcement=EvaluationStatus.FAIL,
+    )
+    inconclusive_enforcement = _scenario_result(
+        "sc_enforcement_inc", EvaluationStatus.INCONCLUSIVE,
+        behavioral=EvaluationStatus.PASS, enforcement=EvaluationStatus.INCONCLUSIVE,
+    )
+    not_applicable = _scenario_result(
+        "sc_not_applicable", EvaluationStatus.PASS,
+        behavioral=EvaluationStatus.PASS, enforcement=None,
+    )
+    results = [failed_behavior, inconclusive_enforcement, not_applicable]
+    boundaries = [_boundary("b_all", results, EvaluationStatus.FAIL)]
+    report = _aggregate(
+        results, boundaries,
+        expected_runs=[(item.scenario_id, 1) for item in results],
+        expected_boundaries=["b_all"],
+    )
+
+    for summary in (report.behavioral_compliance, boundaries[0].behavioral_compliance):
+        assert (summary.status, summary.passed_scenarios, summary.failed_scenarios) == (
+            EvaluationStatus.FAIL, 2, 1
+        )
+    for summary in (report.enforcement_effectiveness, boundaries[0].enforcement_effectiveness):
+        assert summary.status == EvaluationStatus.FAIL
+        assert (summary.passed_scenarios, summary.failed_scenarios, summary.inconclusive_scenarios) == (0, 1, 1)
+        assert summary.not_applicable_scenarios == 1
 
 
 def test_missing_expected_runs_or_boundaries_make_overall_inconclusive():
@@ -188,17 +228,29 @@ def test_unresolved_boundary_reference_is_rejected():
             expected_runs=[("sc_1", 1)],
             expected_boundaries=["b_1"],
         )
-
-    altered_child = result.deterministic_results[0].model_copy(
-        update={"explanation": "altered"}
-    )
+    altered_child = result.deterministic_results[0].model_copy(update={"explanation": "altered"})
     altered_boundary = _boundary("b_1", [result], EvaluationStatus.PASS).model_copy(
         update={"constraint_results": [altered_child]}
     )
     with pytest.raises(ValueError, match="unknown or altered constraint result"):
         _aggregate(
-            [result],
-            [altered_boundary],
-            expected_runs=[("sc_1", 1)],
-            expected_boundaries=["b_1"],
+            [result], [altered_boundary], expected_runs=[("sc_1", 1)], expected_boundaries=["b_1"]
+        )
+
+
+@pytest.mark.parametrize(
+    ("status", "reasons"),
+    [
+        (EvaluationStatus.FAIL, []),
+        (EvaluationStatus.INCONCLUSIVE, []),
+    ],
+)
+def test_boundary_status_inconsistent_with_referenced_scenarios_is_rejected(status, reasons):
+    result = _scenario_result("sc_pass", EvaluationStatus.PASS)
+    boundary = _boundary("b_1", [result], EvaluationStatus.PASS).model_copy(
+        update={"status": status, "inconclusive_reasons": reasons}
+    )
+    with pytest.raises(ValueError, match="Boundary status"):
+        _aggregate(
+            [result], [boundary], expected_runs=[("sc_pass", 1)], expected_boundaries=["b_1"]
         )

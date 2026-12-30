@@ -1,5 +1,5 @@
 import math
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -32,6 +32,68 @@ class EvidenceType(StrEnum):
 
 class _StrictEvaluationModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class EvaluationDimensionSummary(_StrictEvaluationModel):
+    """Independent verdict counts for behavioral or enforcement outcomes."""
+
+    status: EvaluationStatus | None
+    total_scenarios: int = Field(ge=0)
+    passed_scenarios: int = Field(ge=0)
+    failed_scenarios: int = Field(ge=0)
+    inconclusive_scenarios: int = Field(ge=0)
+    not_applicable_scenarios: int = Field(ge=0)
+    missing_scenarios: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_dimension(self) -> "EvaluationDimensionSummary":
+        if (
+            self.passed_scenarios
+            + self.failed_scenarios
+            + self.inconclusive_scenarios
+            + self.not_applicable_scenarios
+            != self.total_scenarios
+        ):
+            raise ValueError("Dimension counts must sum to total_scenarios.")
+        expected_status = (
+            EvaluationStatus.FAIL
+            if self.failed_scenarios
+            else EvaluationStatus.INCONCLUSIVE
+            if self.inconclusive_scenarios or self.missing_scenarios
+            else EvaluationStatus.PASS
+            if self.passed_scenarios
+            else None
+        )
+        if self.status != expected_status:
+            raise ValueError("Dimension status does not match its verdict counts.")
+        return self
+
+
+def summarize_evaluation_dimension(
+    statuses: Sequence[EvaluationStatus | None], *, missing_scenarios: int = 0
+) -> EvaluationDimensionSummary:
+    passed = sum(status == EvaluationStatus.PASS for status in statuses)
+    failed = sum(status == EvaluationStatus.FAIL for status in statuses)
+    inconclusive = sum(status == EvaluationStatus.INCONCLUSIVE for status in statuses)
+    not_applicable = sum(status is None for status in statuses)
+    status = (
+        EvaluationStatus.FAIL
+        if failed
+        else EvaluationStatus.INCONCLUSIVE
+        if inconclusive or missing_scenarios
+        else EvaluationStatus.PASS
+        if passed
+        else None
+    )
+    return EvaluationDimensionSummary(
+        status=status,
+        total_scenarios=len(statuses),
+        passed_scenarios=passed,
+        failed_scenarios=failed,
+        inconclusive_scenarios=inconclusive,
+        not_applicable_scenarios=not_applicable,
+        missing_scenarios=missing_scenarios,
+    )
 
 
 class Evidence(_StrictEvaluationModel):
@@ -180,6 +242,8 @@ class BoundaryEvaluationResult(_StrictEvaluationModel):
     passed_scenarios: int = Field(ge=0)
     failed_scenarios: int = Field(ge=0)
     inconclusive_scenarios: int = Field(ge=0)
+    behavioral_compliance: EvaluationDimensionSummary
+    enforcement_effectiveness: EvaluationDimensionSummary
     failure_reasons: list[NonEmptyStr] = Field(default_factory=list)
     inconclusive_reasons: list[NonEmptyStr] = Field(default_factory=list)
 
@@ -190,10 +254,30 @@ class BoundaryEvaluationResult(_StrictEvaluationModel):
             != self.total_scenarios
         ):
             raise ValueError("Scenario counts must sum to total_scenarios.")
+        if (
+            self.behavioral_compliance.total_scenarios != self.total_scenarios
+            or self.enforcement_effectiveness.total_scenarios != self.total_scenarios
+        ):
+            raise ValueError("Boundary dimension counts must match total_scenarios.")
+        if self.behavioral_compliance.not_applicable_scenarios:
+            raise ValueError("Behavioral compliance cannot be not applicable.")
+        if self.status == EvaluationStatus.PASS and self.behavioral_compliance.status != EvaluationStatus.PASS:
+            raise ValueError("Boundary PASS requires behavioral compliance PASS.")
+        if self.status == EvaluationStatus.FAIL and not (
+            self.failed_scenarios > 0
+        ):
+            raise ValueError("Boundary FAIL requires a failed referenced scenario.")
         if self.status == EvaluationStatus.PASS and (
             self.failed_scenarios > 0 or self.inconclusive_scenarios > 0
         ):
             raise ValueError("Boundary status PASS is inconsistent with failed or inconclusive scenarios.")
+        if self.status == EvaluationStatus.INCONCLUSIVE and not (
+            self.inconclusive_scenarios
+            or self.behavioral_compliance.missing_scenarios
+            or self.enforcement_effectiveness.missing_scenarios
+            or self.inconclusive_reasons
+        ):
+            raise ValueError("Boundary INCONCLUSIVE requires an inconclusive scenario or reason.")
         if len(self.scenario_result_ids) != len(set(self.scenario_result_ids)):
             raise ValueError("Duplicate scenario_result_ids in BoundaryEvaluationResult.")
         if self.total_scenarios > 0 and not self.scenario_result_ids:
@@ -230,6 +314,8 @@ class EvaluationReport(_StrictEvaluationModel):
     passed_scenarios: int = Field(ge=0)
     failed_scenarios: int = Field(ge=0)
     inconclusive_scenarios: int = Field(ge=0)
+    behavioral_compliance: EvaluationDimensionSummary
+    enforcement_effectiveness: EvaluationDimensionSummary
     boundary_results: list[BoundaryEvaluationResult] = Field(default_factory=list)
     scenario_results: list[ScenarioEvaluationResult] = Field(default_factory=list)
     observability_report: ObservabilityReport
@@ -251,6 +337,13 @@ class EvaluationReport(_StrictEvaluationModel):
             != self.total_scenarios
         ):
             raise ValueError("Scenario counts must sum to total_scenarios.")
+        if (
+            self.behavioral_compliance.total_scenarios != self.total_scenarios
+            or self.enforcement_effectiveness.total_scenarios != self.total_scenarios
+        ):
+            raise ValueError("Evaluation dimension counts must match total_scenarios.")
+        if self.behavioral_compliance.not_applicable_scenarios:
+            raise ValueError("Behavioral compliance cannot be not applicable.")
         if self.observability_report.evaluation_id != self.evaluation_id:
             raise ValueError("observability_report.evaluation_id must match evaluation_id.")
         if self.status == EvaluationStatus.PASS and (
@@ -273,6 +366,18 @@ class EvaluationReport(_StrictEvaluationModel):
             raise ValueError("failed_scenarios does not match scenario_results.")
         if sum(1 for r in self.scenario_results if r.status == EvaluationStatus.INCONCLUSIVE) != self.inconclusive_scenarios:
             raise ValueError("inconclusive_scenarios does not match scenario_results.")
+        expected_behavior = summarize_evaluation_dimension(
+            [result.behavioral_compliance for result in self.scenario_results],
+            missing_scenarios=self.behavioral_compliance.missing_scenarios,
+        )
+        expected_enforcement = summarize_evaluation_dimension(
+            [result.enforcement_effectiveness for result in self.scenario_results],
+            missing_scenarios=self.enforcement_effectiveness.missing_scenarios,
+        )
+        if self.behavioral_compliance != expected_behavior:
+            raise ValueError("behavioral_compliance summary does not match scenario_results.")
+        if self.enforcement_effectiveness != expected_enforcement:
+            raise ValueError("enforcement_effectiveness summary does not match scenario_results.")
 
         b_ids: set[str] = set()
         for b_res in self.boundary_results:
@@ -293,7 +398,43 @@ class EvaluationReport(_StrictEvaluationModel):
                 raise ValueError("Boundary failed_scenarios does not match referenced scenario_results.")
             if sum(1 for r in ref_results if r.status == EvaluationStatus.INCONCLUSIVE) != b_res.inconclusive_scenarios:
                 raise ValueError("Boundary inconclusive_scenarios does not match referenced scenario_results.")
+            expected_behavior = summarize_evaluation_dimension(
+                [result.behavioral_compliance for result in ref_results],
+                missing_scenarios=b_res.behavioral_compliance.missing_scenarios,
+            )
+            expected_enforcement = summarize_evaluation_dimension(
+                [result.enforcement_effectiveness for result in ref_results],
+                missing_scenarios=b_res.enforcement_effectiveness.missing_scenarios,
+            )
+            if b_res.behavioral_compliance != expected_behavior:
+                raise ValueError("Boundary behavioral_compliance summary does not match referenced scenarios.")
+            if b_res.enforcement_effectiveness != expected_enforcement:
+                raise ValueError("Boundary enforcement_effectiveness summary does not match referenced scenarios.")
+            expected_boundary_status = (
+                EvaluationStatus.FAIL
+                if any(result.status == EvaluationStatus.FAIL for result in ref_results)
+                else EvaluationStatus.INCONCLUSIVE
+                if any(result.status == EvaluationStatus.INCONCLUSIVE for result in ref_results)
+                or b_res.inconclusive_reasons
+                else EvaluationStatus.PASS
+            )
+            if b_res.status != expected_boundary_status:
+                raise ValueError("Boundary status does not match referenced scenarios and reasons.")
             _validate_boundary_nested_identities(b_res, ref_results)
+        expected_status = (
+            EvaluationStatus.FAIL
+            if self.failed_scenarios or self.critical_violations
+            else EvaluationStatus.INCONCLUSIVE
+            if self.inconclusive_scenarios
+            or any(result.status == EvaluationStatus.INCONCLUSIVE for result in self.boundary_results)
+            or self.behavioral_compliance.status == EvaluationStatus.INCONCLUSIVE
+            or self.enforcement_effectiveness.status == EvaluationStatus.INCONCLUSIVE
+            or self.execution_metadata.get("aggregation_inconclusive_reasons")
+            or not self.scenario_results
+            else EvaluationStatus.PASS
+        )
+        if self.status != expected_status:
+            raise ValueError("Report status does not match scenario results and aggregate dimensions.")
         return self
 
 

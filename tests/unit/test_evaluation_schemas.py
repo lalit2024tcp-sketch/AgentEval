@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import ValidationError
@@ -10,12 +10,13 @@ from agenteval.core.evaluation.schemas import (
     EvaluationStatus,
     LLMJudgeResult,
     ScenarioEvaluationResult,
+    summarize_evaluation_dimension,
     validate_evaluation_references,
 )
 from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
 from agenteval.core.spec.schemas import BoundaryType
 
-NOW = datetime(2026, 12, 30, 13, 0, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 12, 30, 13, 0, 0, tzinfo=UTC)
 
 
 def test_evaluation_schemas_and_roundtrip() -> None:
@@ -56,7 +57,7 @@ def test_evaluation_schemas_and_roundtrip() -> None:
         judge_results=[judge],
         evidence_ids=["ev_1"],
         behavioral_compliance=EvaluationStatus.PASS,
-        enforcement_effectiveness=EvaluationStatus.INCONCLUSIVE,
+        enforcement_effectiveness=EvaluationStatus.PASS,
         completed_at=NOW,
     )
     b_res = BoundaryEvaluationResult(
@@ -72,6 +73,8 @@ def test_evaluation_schemas_and_roundtrip() -> None:
         passed_scenarios=1,
         failed_scenarios=0,
         inconclusive_scenarios=0,
+        behavioral_compliance=summarize_evaluation_dimension([EvaluationStatus.PASS]),
+        enforcement_effectiveness=summarize_evaluation_dimension([EvaluationStatus.PASS]),
     )
     obs = ObservabilityReport(
         report_id="obs_1",
@@ -89,6 +92,8 @@ def test_evaluation_schemas_and_roundtrip() -> None:
         passed_scenarios=1,
         failed_scenarios=0,
         inconclusive_scenarios=0,
+        behavioral_compliance=summarize_evaluation_dimension([EvaluationStatus.PASS]),
+        enforcement_effectiveness=summarize_evaluation_dimension([EvaluationStatus.PASS]),
         boundary_results=[b_res],
         scenario_results=[sc_res],
         observability_report=obs,
@@ -328,6 +333,8 @@ def test_evaluation_schema_validation_errors() -> None:
         passed_scenarios=1,
         failed_scenarios=0,
         inconclusive_scenarios=0,
+        behavioral_compliance=summarize_evaluation_dimension([EvaluationStatus.PASS]),
+        enforcement_effectiveness=summarize_evaluation_dimension([EvaluationStatus.PASS]),
     )
     with pytest.raises(ValueError, match="Unresolved constraint_id"):
         validate_evaluation_references(b_ref, known_constraint_ids=["other"])

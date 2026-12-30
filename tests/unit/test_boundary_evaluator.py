@@ -9,6 +9,7 @@ from agenteval.core.evaluation.schemas import (
     EvaluationStatus,
     LLMJudgeResult,
     ScenarioEvaluationResult,
+    summarize_evaluation_dimension,
     validate_evaluation_references,
 )
 from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
@@ -180,6 +181,12 @@ def test_workflow_boundary_filters_unrelated_results_and_counts_each_repetition(
         passed_scenarios=1,
         failed_scenarios=1,
         inconclusive_scenarios=1,
+        behavioral_compliance=summarize_evaluation_dimension(
+            [item.behavioral_compliance for item in [results[0], results[1], results[3]]]
+        ),
+        enforcement_effectiveness=summarize_evaluation_dimension(
+            [item.enforcement_effectiveness for item in [results[0], results[1], results[3]]]
+        ),
         boundary_results=[result],
         scenario_results=[results[0], results[1], results[3]],
         observability_report=ObservabilityReport(
