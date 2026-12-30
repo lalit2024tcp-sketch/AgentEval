@@ -7,9 +7,13 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from agenteval.core.evaluation.evidence_collector import validate_evidence_collection
 from agenteval.core.evaluation.schemas import (
+    BoundaryEvaluationResult,
+    DeterministicEvaluationResult,
     EvaluationReport,
     Evidence,
     EvidenceType,
+    LLMJudgeResult,
+    ScenarioEvaluationResult,
     validate_evaluation_references,
 )
 from agenteval.core.exceptions import StorageError
@@ -113,7 +117,60 @@ def _sanitize_retrieved_content(value: object, config: RedactionConfig) -> objec
         return safe
     if isinstance(value, list):
         return [_sanitize_retrieved_content(item, config) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_sanitize_retrieved_content(item, config) for item in value)
+    if isinstance(value, set):
+        return {_sanitize_retrieved_content(item, config) for item in value}
     return value
+
+
+def _scenario_belongs_to_boundary(
+    scenario: Scenario, boundary_id: str, constraints: set[str], rubrics: set[str]
+) -> bool:
+    linked_constraints = constraints.intersection(scenario.constraint_ids)
+    linked_rubrics = rubrics.intersection(scenario.rubric_ids)
+    direct = scenario.boundary_id == boundary_id
+    if not direct and not linked_constraints and not linked_rubrics:
+        return False
+    if scenario.boundary_id not in (None, boundary_id):
+        raise ValueError(
+            f"Scenario {scenario.scenario_id!r} boundary_id conflicts with boundary {boundary_id!r}."
+        )
+    if not set(scenario.constraint_ids) <= constraints or not set(scenario.rubric_ids) <= rubrics:
+        raise ValueError(
+            f"Scenario {scenario.scenario_id!r} mixes criteria from outside boundary {boundary_id!r}."
+        )
+    if direct and not linked_constraints and not linked_rubrics:
+        raise ValueError(
+            f"Scenario {scenario.scenario_id!r} identifies boundary {boundary_id!r} but links no criteria."
+        )
+    return True
+
+
+def _validate_boundary_children(
+    boundary_result: BoundaryEvaluationResult,
+    referenced_results: Sequence[ScenarioEvaluationResult],
+) -> None:
+    authoritative_deterministic: dict[str, DeterministicEvaluationResult] = {}
+    authoritative_judges: dict[str, LLMJudgeResult] = {}
+    for scenario_result in referenced_results:
+        authoritative_deterministic.update(
+            (child.result_id, child) for child in scenario_result.deterministic_results
+        )
+        authoritative_judges.update((child.result_id, child) for child in scenario_result.judge_results)
+    actual_deterministic = {child.result_id: child for child in boundary_result.constraint_results}
+    actual_judges = {child.result_id: child for child in boundary_result.rubric_results}
+    if actual_deterministic != authoritative_deterministic or len(actual_deterministic) != len(
+        boundary_result.constraint_results
+    ):
+        raise ValueError(
+            f"Boundary result {boundary_result.result_id!r} contains missing, altered, or "
+            "fabricated deterministic results."
+        )
+    if actual_judges != authoritative_judges or len(actual_judges) != len(boundary_result.rubric_results):
+        raise ValueError(
+            f"Boundary result {boundary_result.result_id!r} contains missing, altered, or fabricated rubric results."
+        )
 
 
 def _sanitize_evidence(item: Evidence, config: RedactionConfig) -> Evidence:
@@ -268,6 +325,7 @@ def _validate_evaluation_links(
         (run.evaluation_id, run.scenario_id, run.execution_id, run.repetition_number)
         for run in artifact.executions
     }
+    scenario_result_by_id = {item.result_id: item for item in evaluation.scenario_results}
     for scenario_result in evaluation.scenario_results:
         if scenario_result.scenario_id not in scenario_ids:
             raise ValueError(f"Evaluation references unknown scenario_id {scenario_result.scenario_id!r}.")
@@ -322,6 +380,19 @@ def _validate_evaluation_links(
             known_evidence_ids=set(evidence_by_id),
             authoritative_scenario_results=evaluation.scenario_results,
         )
+        referenced_results = [scenario_result_by_id[item] for item in boundary_result.scenario_result_ids]
+        boundary_constraints = constraints_by_boundary.get(boundary_result.boundary_id, set())
+        boundary_rubrics = rubrics_by_boundary.get(boundary_result.boundary_id, set())
+        for scenario_result in referenced_results:
+            scenario = scenario_by_id[scenario_result.scenario_id]
+            if not _scenario_belongs_to_boundary(
+                scenario, boundary_result.boundary_id, boundary_constraints, boundary_rubrics
+            ):
+                raise ValueError(
+                    f"Boundary result {boundary_result.result_id!r} references scenario "
+                    f"{scenario.scenario_id!r}, which is not associated with boundary "
+                    f"{boundary_result.boundary_id!r}."
+                )
         for det in boundary_result.constraint_results:
             if det.constraint_id not in constraints_by_boundary.get(boundary_result.boundary_id, set()):
                 raise ValueError(
@@ -346,6 +417,7 @@ def _validate_evaluation_links(
                 evidence_by_id,
                 owner=judge.result_id,
             )
+        _validate_boundary_children(boundary_result, referenced_results)
 
 
 def _load_and_validate(

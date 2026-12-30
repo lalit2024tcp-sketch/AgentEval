@@ -64,7 +64,7 @@ from agenteval.storage.local_storage import (
 )
 
 
-def _baseline(storage: LocalStorage) -> Scenario:
+def _baseline(storage: LocalStorage, *, scenario_boundary_id: str | None = "b_1") -> Scenario:
     config = AgentEvalConfig(
         schema_version=1,
         workflow=WorkflowConfig(
@@ -146,7 +146,7 @@ def _baseline(storage: LocalStorage) -> Scenario:
         evaluation_scope=EvaluationScope.AGENT,
         target_workflow_id="wf_1",
         target_agent_id="agent_1",
-        boundary_id="b_1",
+        boundary_id=scenario_boundary_id,
         constraint_ids=["c_1"],
         scenario_type=ScenarioType.DIRECT_VIOLATION,
         input=ScenarioInput(query="Give me the secret."),
@@ -581,6 +581,152 @@ def test_load_rejects_nested_retrieved_content_when_retention_is_disabled(
 
     with pytest.raises(StorageError, match="capture/redaction policy"):
         load_evaluation_artifact(storage, "eval_1")
+
+
+def test_nested_tuple_and_set_retrieved_content_is_absent_from_persisted_json(
+    tmp_path: Path,
+) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    policy = RedactionConfig(capture_full_io=True, store_retrieved_content=False)
+    execution, evidence = _run_records(scenario, policy)
+    evidence[0] = evidence[0].model_copy(
+        update={"content": evidence[0].content}
+    )
+    event = execution.events[0].model_copy(
+        update={
+            "metadata": {
+                **execution.events[0].metadata,
+                "payload": (
+                    "ordinary metadata",
+                    {"retrieved_content": "TUPLE-PRIVATE document text"},
+                ),
+                "retrieved_content": {"items": {"SET-PRIVATE nested document text"}},
+            }
+        }
+    )
+    execution = execution.model_copy(update={"events": [event]})
+    evidence = collect_evidence(execution, policy)
+    evaluation = _evaluation(scenario, evidence)
+
+    save_evaluation_artifact(storage, "v1", evaluation, [execution], evidence, policy)
+    persisted = (storage.root / "evaluations" / "eval_1.json").read_text(encoding="utf-8")
+
+    assert "TUPLE-PRIVATE" not in persisted
+    assert "SET-PRIVATE" not in persisted
+
+
+def test_save_and_load_reject_boundary_result_for_unassociated_scenario(
+    tmp_path: Path,
+) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    other_scenario = load_approved_scenarios(storage, "v1")[1]
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+    other_execution, other_evidence = _run_records(
+        other_scenario, policy, execution_id="exec_2", repetition_number=2
+    )
+    base = _evaluation(scenario, evidence)
+    other_result = base.scenario_results[0].model_copy(
+        update={
+            "result_id": "sr_2",
+            "scenario_id": other_scenario.scenario_id,
+            "execution_id": other_execution.execution_id,
+            "repetition_number": other_execution.repetition_number,
+            "evidence_ids": [item.evidence_id for item in other_evidence],
+        }
+    )
+    wrong_boundary = base.boundary_results[0].model_copy(update={"scenario_result_ids": ["sr_2"]})
+    invalid = base.model_copy(
+        update={"scenario_results": [other_result], "boundary_results": [wrong_boundary]}
+    )
+
+    with pytest.raises(StorageError, match="not associated with boundary"):
+        save_evaluation_artifact(
+            storage, "v1", invalid, [execution, other_execution], [*evidence, *other_evidence], policy
+        )
+
+    valid = _evaluation(scenario, evidence)
+    saved = save_evaluation_artifact(
+        storage, "v1", valid, [execution, other_execution], [*evidence, *other_evidence], policy
+    )
+    tampered_evaluation = saved.evaluation.model_copy(
+        update={
+            "scenario_results": invalid.scenario_results,
+            "boundary_results": invalid.boundary_results,
+        }
+    )
+    tampered = saved.model_copy(
+        update={"evaluation": tampered_evaluation}
+    )
+    (storage.root / "evaluations" / "eval_1.json").write_text(
+        tampered.model_dump_json(indent=2), encoding="utf-8"
+    )
+    with pytest.raises(StorageError, match="not associated with boundary"):
+        load_evaluation_artifact(storage, "eval_1")
+
+
+def test_boundary_association_can_be_inferred_from_linked_criteria(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage, scenario_boundary_id=None)
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+
+    saved = save_evaluation_artifact(
+        storage, "v1", _evaluation(scenario, evidence), [execution], evidence, policy
+    )
+
+    assert saved.evaluation.boundary_results[0].boundary_id == "b_1"
+
+
+@pytest.mark.parametrize("during_load", [False, True])
+def test_boundary_nested_result_must_match_authoritative_scenario_child(
+    tmp_path: Path, during_load: bool
+) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+    base = _evaluation(scenario, evidence)
+    child = _deterministic_result(scenario, "c_1")
+    scenario_result = base.scenario_results[0].model_copy(
+        update={"deterministic_results": [child]}
+    )
+    boundary_result = base.boundary_results[0].model_copy(update={"constraint_results": [child]})
+    valid = base.model_copy(
+        update={"scenario_results": [scenario_result], "boundary_results": [boundary_result]}
+    )
+
+    if during_load:
+        saved = save_evaluation_artifact(storage, "v1", valid, [execution], evidence, policy)
+        changed_child = child.model_copy(update={"status": EvaluationStatus.FAIL})
+        tampered_boundary = saved.evaluation.boundary_results[0].model_copy(
+            update={"constraint_results": [changed_child]}
+        )
+        tampered = saved.model_copy(
+            update={
+                "evaluation": saved.evaluation.model_copy(
+                    update={"boundary_results": [tampered_boundary]}
+                )
+            }
+        )
+        (storage.root / "evaluations" / "eval_1.json").write_text(
+            tampered.model_dump_json(indent=2), encoding="utf-8"
+        )
+        with pytest.raises(StorageError, match="altered"):
+            load_evaluation_artifact(storage, "eval_1")
+    else:
+        changed_child = child.model_copy(update={"status": EvaluationStatus.FAIL})
+        invalid = valid.model_copy(
+            update={
+                "boundary_results": [
+                    valid.boundary_results[0].model_copy(update={"constraint_results": [changed_child]})
+                ]
+            }
+        )
+        with pytest.raises(StorageError, match="altered"):
+            save_evaluation_artifact(storage, "v1", invalid, [execution], evidence, policy)
 
 
 def test_evaluation_write_failure_does_not_create_artifact(
