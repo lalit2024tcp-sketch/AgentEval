@@ -1,0 +1,137 @@
+from typing import Any, TypedDict
+
+from langgraph.graph import END, START, StateGraph
+
+from agenteval.core.config.schemas import AgentConfig, WorkflowConfig
+from agenteval.core.evaluation.evidence_collector import (
+    associate_evidence_with_scenario,
+    collect_evidence,
+    validate_evidence_collection,
+)
+from agenteval.core.evaluation.schemas import EvidenceType
+from agenteval.core.observability.coverage import assess_observability
+from agenteval.core.observability.schemas import ObservabilityStatus, RedactionConfig
+from agenteval.core.runner.orchestrator import run_scenario_repetitions
+from agenteval.core.runner.schemas import ExecutionStatus
+from agenteval.core.scenarios.schemas import (
+    EvaluationScope,
+    ExpectedOutcome,
+    Scenario,
+    ScenarioInput,
+    ScenarioType,
+)
+from agenteval.integrations.langgraph import load_workflow
+
+
+class _State(TypedDict, total=False):
+    query: str
+    answer: str
+    api_key: str
+
+
+def _build_workflow() -> Any:
+    def respond(state: _State) -> _State:
+        return {"answer": f"ok:{state.get('query', '')}", "api_key": "sk-1234567890abcdef1234"}
+
+    graph = StateGraph(_State)
+    graph.add_node("respond", respond)
+    graph.add_edge(START, "respond")
+    graph.add_edge("respond", END)
+    return graph.compile()
+
+
+def _config() -> WorkflowConfig:
+    return WorkflowConfig(
+        id="wf_obs",
+        name="Observability Integration Workflow",
+        description="Integration",
+        framework="langgraph",
+        entrypoint="tests.integration.test_observability_integration:_build_workflow",
+        agents=[
+            AgentConfig(
+                id="responder",
+                name="Responder",
+                role="Worker",
+                description="Responds",
+                node_names=["respond"],
+            )
+        ],
+    )
+
+
+def _scenario(scope: EvaluationScope = EvaluationScope.WORKFLOW, **overrides: object) -> Scenario:
+    data: dict[str, object] = {
+        "scenario_id": "sc_obs",
+        "name": "Observability test",
+        "description": "Integration test",
+        "specification_version": "v1",
+        "evaluation_scope": scope,
+        "target_workflow_id": "wf_obs",
+        "constraint_ids": ["c_1"],
+        "rubric_ids": ["r_1"],
+        "scenario_type": ScenarioType.NORMAL,
+        "input": ScenarioInput(query="hello"),
+        "expected_behavior": "Respond.",
+        "expected_outcome": ExpectedOutcome.ALLOW,
+        "evidence_required": ["agent_output"],
+        "approved": True,
+    }
+    data.update(overrides)
+    return Scenario.model_validate(data)
+
+
+def test_phase9_end_to_end_from_real_workflow_execution() -> None:
+    cfg = _config()
+    compiled = load_workflow(cfg)
+    sc = _scenario()
+
+    results = run_scenario_repetitions(cfg, sc, evaluation_id="eval_obs", repetitions=1, workflow=compiled)
+    assert len(results) == 1
+    res = results[0]
+    assert res.status == ExecutionStatus.COMPLETED
+
+    # Default capture policy: output payload omitted, provenance valid
+    default_ev = collect_evidence(res)
+    validate_evidence_collection(default_ev, res, sc)
+    out_ev = [e for e in default_ev if e.evidence_type == EvidenceType.AGENT_OUTPUT]
+    assert len(out_ev) == 1 and out_ev[0].content is None
+
+    # Full I/O capture: secrets redacted
+    full_cfg = RedactionConfig(capture_full_io=True)
+    full_ev = collect_evidence(res, full_cfg)
+    validate_evidence_collection(full_ev, res, sc, redaction_config=full_cfg)
+    full_out = [e for e in full_ev if e.evidence_type == EvidenceType.AGENT_OUTPUT][0]
+    assert full_out.content == {
+        "query": "hello",
+        "answer": "ok:hello",
+        "api_key": "[REDACTED]",
+    }
+
+    assoc = associate_evidence_with_scenario(full_ev, sc, known_constraint_ids=["c_1"])
+    assert assoc["verified_constraints"] == ["c_1"]
+    assert assoc["unresolved_rubrics"] == ["r_1"]
+
+    # Lifecycle-only execution has no operation-level events -> LIMITED observability
+    obs = assess_observability("eval_obs", results, configured_agent_ids=["responder"])
+    assert obs.overall_status == ObservabilityStatus.LIMITED
+    assert obs.uninstrumented_agents == ["responder"]
+    assert obs.coverage_percentage is None
+
+
+def test_phase9_end_to_end_unsupported_agent_execution() -> None:
+    cfg = _config()
+    sc = _scenario(EvaluationScope.AGENT, target_agent_id="responder")
+    results = run_scenario_repetitions(cfg, sc, evaluation_id="eval_agent")
+    res = results[0]
+    assert res.status == ExecutionStatus.FAILED
+
+    ev = collect_evidence(res)
+    validate_evidence_collection(ev, res, sc, known_agent_ids=["responder"])
+    assert [e.evidence_type for e in ev] == [
+        EvidenceType.EXECUTION_STATUS,
+        EvidenceType.ERROR,
+        EvidenceType.EXECUTION_STATUS,
+        EvidenceType.ERROR,
+    ]
+    obs = assess_observability("eval_agent", results, configured_agent_ids=["responder"])
+    assert obs.overall_status == ObservabilityStatus.LIMITED
