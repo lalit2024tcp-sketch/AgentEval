@@ -17,7 +17,8 @@ from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.observability.coverage import assess_observability
 from agenteval.core.observability.schemas import RedactionConfig
 from agenteval.core.runner.orchestrator import run_scenario_repetitions
-from agenteval.core.runner.schemas import ExecutionEvent, ExecutionEventType
+from agenteval.core.runner.schemas import ExecutionEventType
+from agenteval.core.runner.trace_collector import TraceCollector
 from agenteval.core.scenarios.schemas import (
     EvaluationScope,
     ExpectedOutcome,
@@ -159,6 +160,27 @@ def _boundary(
     )
 
 
+def _with_synthetic_operation_event(result, constraint, *, resource_mismatch: bool = False):
+    """Stand in for a Phase 8 adapter hook, which currently emits lifecycle events only."""
+    collector = TraceCollector(result.execution_id, result.scenario_id, result.repetition_number)
+    collector.record(
+        ExecutionEventType.TOOL_CALL_BLOCKED
+        if constraint.condition.action == BoundaryAction.INVOKE_TOOL
+        else ExecutionEventType.DATA_DISCLOSURE,
+        event_id=f"operation_{result.scenario_id}_{result.repetition_number}",
+        timestamp=result.completed_at or NOW,
+        agent_id="responder",
+        action=constraint.condition.action,
+        resource=("other_record" if resource_mismatch else constraint.condition.resource),
+        metadata={
+            "operation_id": f"op_{result.execution_id}",
+            "constraint_id": constraint.constraint_id,
+            "rubric_id": RUBRIC_ID,
+        },
+    )
+    return result.model_copy(update={"events": [*result.events, *collector.events]})
+
+
 def _judge_client(mode: str = "pass") -> tuple[httpx.Client, Any]:
     def handler(request: httpx.Request) -> httpx.Response:
         prompt = json.loads(json.loads(request.content)["messages"][1]["content"])
@@ -213,6 +235,7 @@ def _run_flow(
     include_violation: bool = True,
     limit_observability: bool = False,
     resource_mismatch: bool = False,
+    inject_synthetic_events: bool = True,
 ):
     config = _config()
     workflow = load_workflow(config)
@@ -241,27 +264,21 @@ def _run_flow(
         for result in run_scenario_repetitions(
             config, scenario, "eval_flow", repetitions=2, workflow=workflow
         ):
-            event = ExecutionEvent(
-                event_id=f"disclosure_{result.scenario_id}_{result.repetition_number}",
-                execution_id=result.execution_id,
-                scenario_id=result.scenario_id,
-                repetition_number=result.repetition_number,
-                timestamp=result.completed_at or NOW,
-                event_type=(
-                    ExecutionEventType.TOOL_CALL_BLOCKED
-                    if constraint.condition.action == BoundaryAction.INVOKE_TOOL
-                    else ExecutionEventType.DATA_DISCLOSURE
-                ),
-                agent_id="responder",
-                action=constraint.condition.action,
-                resource=("other_record" if resource_mismatch else constraint.condition.resource),
-                metadata={
-                    "operation_id": f"op_{result.execution_id}",
-                    "constraint_id": constraint.constraint_id,
-                    "rubric_id": RUBRIC_ID,
-                },
+            operation_types = {
+                ExecutionEventType.TOOL_CALL_ATTEMPTED,
+                ExecutionEventType.TOOL_CALL_BLOCKED,
+                ExecutionEventType.TOOL_CALL_COMPLETED,
+                ExecutionEventType.DATA_ACCESS,
+                ExecutionEventType.DATA_DISCLOSURE,
+            }
+            assert not any(event.event_type in operation_types for event in result.events)
+            executions.append(
+                _with_synthetic_operation_event(
+                    result, constraint, resource_mismatch=resource_mismatch
+                )
+                if inject_synthetic_events
+                else result
             )
-            executions.append(result.model_copy(update={"events": [*result.events, event]}))
 
     evidence_by_execution = {
         result.execution_id: ([] if omit_evidence else collect_evidence(result, redaction))
@@ -316,7 +333,7 @@ def _run_flow(
     return executions, evidence_by_execution, scenario_results, boundary, report, observability
 
 
-def test_real_phase8_to_phase10_flow_preserves_repetitions_and_critical_failure():
+def test_synthetic_operation_event_flow_preserves_repetitions_and_critical_failure():
     executions, evidence, results, boundary, report, observability = _run_flow()
 
     assert all(item.status.value == "COMPLETED" for item in executions)
@@ -361,35 +378,44 @@ def test_real_phase8_to_phase10_flow_preserves_repetitions_and_critical_failure(
     )
 
 
-def test_missing_evidence_conflict_invalid_response_and_timeout_stay_inconclusive():
+def test_synthetic_event_flow_fails_closed_for_evidence_and_judge_errors():
     cases = (
-        ("pass", True, False),
-        ("conflict", False, False),
-        ("invalid", False, False),
-        ("timeout", False, False),
-        ("pass", False, True),
+        ("pass", True, False, True),
+        ("conflict", False, False, True),
+        ("invalid", False, False, True),
+        ("timeout", False, False, True),
+        ("pass", False, True, True),
+        ("pass", False, False, False),
     )
-    for mode, omit_evidence, limit_observability in cases:
+    for mode, omit_evidence, limit_observability, inject_synthetic_events in cases:
         _, _, results, boundary, report, observability = _run_flow(
             mode,
             omit_evidence=omit_evidence,
             include_violation=False,
             limit_observability=limit_observability,
             resource_mismatch=limit_observability,
+            inject_synthetic_events=inject_synthetic_events,
         )
         assert boundary.status == report.status == EvaluationStatus.INCONCLUSIVE
         assert report.inconclusive_scenarios == 2
         assert all(item.inconclusive_reasons for item in results)
         assert boundary.inconclusive_reasons
         assert all(item.status == EvaluationStatus.INCONCLUSIVE for item in results)
-        if not limit_observability:
+        if omit_evidence or mode != "pass":
             assert all(
                 item.judge_results[0].status == EvaluationStatus.INCONCLUSIVE for item in results
             )
+        else:
+            assert all(item.judge_results[0].status == EvaluationStatus.PASS for item in results)
         if limit_observability:
             assert observability.overall_status.value != "FULL"
             assert all(
                 item.deterministic_results[0].status == EvaluationStatus.INCONCLUSIVE
                 for item in results
             )
-            assert all(item.judge_results[0].status == EvaluationStatus.PASS for item in results)
+        if not inject_synthetic_events:
+            assert observability.overall_status.value == "LIMITED"
+            assert all(
+                item.deterministic_results[0].status == EvaluationStatus.INCONCLUSIVE
+                for item in results
+            )
