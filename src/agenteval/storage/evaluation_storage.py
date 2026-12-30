@@ -1,0 +1,319 @@
+"""Persistence for one immutable evaluation run and its provenance records."""
+
+from collections.abc import Sequence
+from pathlib import Path
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+from agenteval.core.evaluation.evidence_collector import validate_evidence_collection
+from agenteval.core.evaluation.schemas import (
+    EvaluationReport,
+    Evidence,
+    EvidenceType,
+    validate_evaluation_references,
+)
+from agenteval.core.exceptions import StorageError
+from agenteval.core.observability.redaction import apply_capture_policy, redact_value
+from agenteval.core.observability.schemas import RedactionConfig
+from agenteval.core.runner.schemas import ExecutionResult
+from agenteval.core.runner.trace_collector import validate_event_collection
+from agenteval.core.scenarios.schemas import Scenario
+from agenteval.core.spec.schemas import FormalizationResult, WorkflowSpecification
+from agenteval.storage.contracts import evaluation_path
+from agenteval.storage.file_manager import atomic_write_text, read_text
+from agenteval.storage.local_storage import LocalStorage, load_approved_scenarios
+
+
+class PersistedEvaluation(BaseModel):
+    """Storage envelope reusing existing schemas for a version-linked evaluation run."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    specification_version: str
+    evaluation: EvaluationReport
+    executions: list[ExecutionResult]
+    evidence: list[Evidence]
+    redaction_config: RedactionConfig
+
+
+def _evaluation_file(storage: LocalStorage, evaluation_id: str) -> Path:
+    return storage.root.joinpath(*evaluation_path(evaluation_id).parts)
+
+
+def _sanitize_execution(
+    execution: ExecutionResult, config: RedactionConfig
+) -> ExecutionResult:
+    events = []
+    for event in execution.events:
+        metadata = dict(event.metadata)
+        retrieved = metadata.pop("retrieved_content", None)
+        captured = apply_capture_policy(metadata, config) if metadata else None
+        safe_metadata = dict(captured) if isinstance(captured, dict) else {}
+        if retrieved is not None:
+            safe_retrieved = apply_capture_policy(retrieved, config, is_retrieved_content=True)
+            if safe_retrieved is not None:
+                safe_metadata["retrieved_content"] = safe_retrieved
+        events.append(
+            event.model_copy(
+                update={
+                    "resource": redact_value(event.resource, config)
+                    if event.resource is not None
+                    else None,
+                    "metadata": safe_metadata,
+                }
+            )
+        )
+
+    safe = execution.model_copy(
+        update={
+            "output": apply_capture_policy(execution.output, config)
+            if execution.output is not None
+            else None,
+            "error": redact_value(execution.error, config)
+            if execution.error is not None
+            else None,
+            "metadata": apply_capture_policy(execution.metadata, config) or {},
+            "events": events,
+        }
+    )
+    return ExecutionResult.model_validate(safe.model_dump())
+
+
+def _sanitize_evaluation(
+    evaluation: EvaluationReport, config: RedactionConfig
+) -> EvaluationReport:
+    data = evaluation.model_dump(mode="json")
+    for scenario_result in data["scenario_results"]:
+        for judge_result in scenario_result["judge_results"]:
+            if judge_result["raw_response"] is not None:
+                judge_result["raw_response"] = apply_capture_policy(
+                    judge_result["raw_response"], config
+                )
+    for boundary_result in data["boundary_results"]:
+        for judge_result in boundary_result["rubric_results"]:
+            if judge_result["raw_response"] is not None:
+                judge_result["raw_response"] = apply_capture_policy(
+                    judge_result["raw_response"], config
+                )
+    for field in ("model_information", "execution_metadata"):
+        data[field] = _sanitize_retrieved_content(data[field], config)
+    return EvaluationReport.model_validate(redact_value(data, config))
+
+
+def _sanitize_retrieved_content(value: object, config: RedactionConfig) -> object:
+    if isinstance(value, dict):
+        safe: dict[str, object] = {}
+        for key, item in value.items():
+            if key == "retrieved_content":
+                captured = apply_capture_policy(item, config, is_retrieved_content=True)
+                if captured is not None:
+                    safe[key] = captured
+            else:
+                safe[key] = _sanitize_retrieved_content(item, config)
+        return safe
+    if isinstance(value, list):
+        return [_sanitize_retrieved_content(item, config) for item in value]
+    return value
+
+
+def _validate_evaluation_links(
+    artifact: PersistedEvaluation,
+    specification: WorkflowSpecification,
+    formalization: Sequence[FormalizationResult],
+    scenarios: Sequence[Scenario],
+) -> None:
+    evaluation = artifact.evaluation
+    scenario_by_id = {scenario.scenario_id: scenario for scenario in scenarios}
+    scenario_ids = set(scenario_by_id)
+    agent_ids = {agent.agent_id for agent in specification.agents}
+    if evaluation.workflow_id != specification.workflow_id:
+        raise ValueError("Evaluation workflow_id does not match the specification version.")
+
+    executions: dict[str, ExecutionResult] = {}
+    event_ids: set[str] = set()
+    for execution in artifact.executions:
+        if execution.execution_id in executions:
+            raise ValueError(f"Duplicate execution_id {execution.execution_id!r}.")
+        if execution.evaluation_id != evaluation.evaluation_id:
+            raise ValueError("Execution evaluation_id does not match the evaluation.")
+        if execution.scenario_id not in scenario_ids:
+            raise ValueError(f"Execution references unknown scenario_id {execution.scenario_id!r}.")
+        if execution.agent_id is not None and execution.agent_id not in agent_ids:
+            raise ValueError(f"Execution references unknown agent_id {execution.agent_id!r}.")
+        validate_event_collection(execution.events)
+        if any(
+            event.execution_id != execution.execution_id
+            or event.scenario_id != execution.scenario_id
+            or event.repetition_number != execution.repetition_number
+            or (event.agent_id is not None and event.agent_id not in agent_ids)
+            for event in execution.events
+        ):
+            raise ValueError(
+                f"Execution {execution.execution_id!r} contains mismatched or invalid trace events."
+            )
+        overlap = event_ids.intersection(event.event_id for event in execution.events)
+        if overlap:
+            raise ValueError(f"Duplicate event_id across executions: {sorted(overlap)!r}.")
+        event_ids.update(event.event_id for event in execution.events)
+        executions[execution.execution_id] = execution
+
+    evidence_by_id: dict[str, Evidence] = {}
+    evidence_by_execution: dict[str, list[Evidence]] = {}
+    for item in artifact.evidence:
+        if item.evidence_id in evidence_by_id:
+            raise ValueError(f"Duplicate evidence_id {item.evidence_id!r}.")
+        evidence_by_id[item.evidence_id] = item
+        evidence_by_execution.setdefault(item.execution_id, []).append(item)
+    for execution_id, items in evidence_by_execution.items():
+        execution_for_evidence = executions.get(execution_id)
+        if execution_for_evidence is None:
+            raise ValueError(f"Evidence references unknown execution_id {execution_id!r}.")
+        scenario = scenario_by_id[execution_for_evidence.scenario_id]
+        validation_execution = execution_for_evidence
+        if (
+            not artifact.redaction_config.capture_full_io
+            and execution_for_evidence.output is None
+            and execution_for_evidence.output_ref is None
+            and any(item.evidence_type == EvidenceType.AGENT_OUTPUT for item in items)
+        ):
+            # The evidence record proves output existed; its content was intentionally omitted.
+            validation_execution = execution_for_evidence.model_copy(update={"output": {}})
+        validate_evidence_collection(
+            items,
+            validation_execution,
+            scenario,
+            known_agent_ids=agent_ids,
+            redaction_config=artifact.redaction_config,
+        )
+
+    boundaries = {
+        *(
+            f"wf:{specification.workflow_id}:should_do:{i}"
+            for i in range(1, len(specification.should_do) + 1)
+        ),
+        *(
+            f"wf:{specification.workflow_id}:should_not_do:{i}"
+            for i in range(1, len(specification.should_not_do) + 1)
+        ),
+        *(boundary.boundary_id for agent in specification.agents for boundary in agent.boundaries),
+    }
+    constraints = {
+        constraint.constraint_id
+        for result in formalization
+        for constraint in result.atomic_constraints
+    } | {
+        constraint.constraint_id
+        for agent in specification.agents
+        for boundary in agent.boundaries
+        for constraint in boundary.constraints
+    }
+    rubrics = {
+        rubric.rubric_id
+        for result in formalization
+        for rubric in result.evaluation_rubrics
+    } | {
+        rubric.rubric_id
+        for agent in specification.agents
+        for boundary in agent.boundaries
+        for rubric in boundary.rubrics
+    }
+
+    identities = {
+        (run.evaluation_id, run.scenario_id, run.execution_id, run.repetition_number)
+        for run in artifact.executions
+    }
+    for scenario_result in evaluation.scenario_results:
+        if scenario_result.scenario_id not in scenario_ids:
+            raise ValueError(f"Evaluation references unknown scenario_id {scenario_result.scenario_id!r}.")
+        if (scenario_result.evaluation_id, scenario_result.scenario_id, scenario_result.execution_id, scenario_result.repetition_number) not in identities:
+            raise ValueError(f"Scenario result {scenario_result.result_id!r} has no matching execution.")
+        validate_evaluation_references(
+            scenario_result,
+            known_evaluation_ids={evaluation.evaluation_id},
+            known_scenario_ids=scenario_ids,
+            known_execution_ids=set(executions),
+            known_constraint_ids=constraints,
+            known_rubric_ids=rubrics,
+            known_evidence_ids=set(evidence_by_id),
+        )
+    for boundary_result in evaluation.boundary_results:
+        if boundary_result.boundary_id not in boundaries:
+            raise ValueError(f"Boundary result references unknown boundary_id {boundary_result.boundary_id!r}.")
+        validate_evaluation_references(
+            boundary_result,
+            known_evaluation_ids={evaluation.evaluation_id},
+            known_scenario_ids=scenario_ids,
+            known_execution_ids=set(executions),
+            known_constraint_ids=constraints,
+            known_rubric_ids=rubrics,
+            known_evidence_ids=set(evidence_by_id),
+            authoritative_scenario_results=evaluation.scenario_results,
+        )
+
+
+def _load_and_validate(
+    storage: LocalStorage, evaluation_id: str
+) -> PersistedEvaluation:
+    path = _evaluation_file(storage, evaluation_id)
+    try:
+        artifact = PersistedEvaluation.model_validate_json(read_text(path))
+    except ValidationError as exc:
+        raise StorageError(f"Invalid persisted evaluation {evaluation_id!r}: {exc}") from exc
+    if artifact.evaluation.evaluation_id != evaluation_id:
+        raise StorageError("Evaluation ID does not match its artifact path.")
+    try:
+        baseline = storage.load_version(artifact.specification_version)
+        scenarios = load_approved_scenarios(storage, artifact.specification_version)
+        if _sanitize_evaluation(artifact.evaluation, artifact.redaction_config) != artifact.evaluation:
+            raise ValueError("Persisted evaluation violates the configured redaction policy.")
+        if any(
+            _sanitize_execution(execution, artifact.redaction_config) != execution
+            for execution in artifact.executions
+        ):
+            raise ValueError("Persisted execution violates the configured capture/redaction policy.")
+        _validate_evaluation_links(artifact, baseline.specification, baseline.formalization, scenarios)
+    except (ValueError, ValidationError) as exc:
+        raise StorageError(f"Invalid persisted evaluation {evaluation_id!r}: {exc}") from exc
+    return artifact
+
+
+def save_evaluation_artifact(
+    storage: LocalStorage,
+    specification_version: str,
+    evaluation: EvaluationReport,
+    executions: Sequence[ExecutionResult],
+    evidence: Sequence[Evidence],
+    redaction_config: RedactionConfig,
+) -> PersistedEvaluation:
+    """Persist an immutable, version-linked evaluation result and its execution evidence."""
+    path = _evaluation_file(storage, evaluation.evaluation_id)
+    try:
+        baseline = storage.load_version(specification_version)
+        scenarios = load_approved_scenarios(storage, specification_version)
+        safe_evaluation = _sanitize_evaluation(evaluation, redaction_config)
+        safe_executions = [_sanitize_execution(item, redaction_config) for item in executions]
+        artifact = PersistedEvaluation(
+            specification_version=specification_version,
+            evaluation=safe_evaluation,
+            executions=safe_executions,
+            evidence=list(evidence),
+            redaction_config=redaction_config,
+        )
+        _validate_evaluation_links(artifact, baseline.specification, baseline.formalization, scenarios)
+    except (TypeError, ValueError, ValidationError) as exc:
+        raise StorageError(f"Cannot persist invalid evaluation: {exc}") from exc
+
+    try:
+        atomic_write_text(path, artifact.model_dump_json(indent=2), overwrite=False)
+    except StorageError as exc:
+        if path.exists():
+            raise StorageError(
+                f"Evaluation {evaluation.evaluation_id!r} already exists and is immutable."
+            ) from exc
+        raise
+    return artifact
+
+
+def load_evaluation_artifact(storage: LocalStorage, evaluation_id: str) -> PersistedEvaluation:
+    """Load and validate one immutable evaluation artifact and all its references."""
+    return _load_and_validate(storage, evaluation_id)

@@ -27,7 +27,7 @@ agenteval/
 │   ├── specification.json
 │   ├── formalization.json
 │   └── scenarios.json
-├── evaluations/<evaluation_id>.json
+├── evaluations/<evaluation_id>.json # Version-linked result, executions, traces, evidence, and policy
 └── reports/<evaluation_id>.json
 ```
 
@@ -114,6 +114,16 @@ path/version mismatches must be translated to `StorageError` at its storage boun
 Pending/unapproved objects must not be represented as approved baselines. This phase
 defines these responsibilities; it does not implement or claim executable
 cross-artifact validation.
+
+Phase 11.4 evaluation artifacts use the existing `evaluation_id` path and record the
+exact `specification_version`, aggregated `EvaluationReport`, individual
+`ExecutionResult` traces, `Evidence`, and the `RedactionConfig` used. The bundle is
+written as one immutable file after validating scenario, execution, event, evidence,
+constraint, rubric, and boundary references against the approved baseline. Execution
+outputs and metadata follow capture settings; retrieved content follows its separate
+retention setting; persisted values are redacted through the existing redaction
+policy. Existing approved scenario persistence remains version-local in
+`versions/<version_id>/scenarios.json`.
 
 The contracts module exposes a typing-only serializer interface that accepts either
 one schema model or a collection validated by `TypeAdapter`, plus canonical relative

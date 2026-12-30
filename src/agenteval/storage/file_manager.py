@@ -6,8 +6,8 @@ from agenteval.core.exceptions import StorageError
 from agenteval.storage.contracts import ArtifactSerializer
 
 
-def atomic_write_bytes(path: Path, content: bytes) -> None:
-    """Atomically replace a file with bytes from a same-directory temporary file."""
+def atomic_write_bytes(path: Path, content: bytes, *, overwrite: bool = True) -> None:
+    """Atomically publish bytes from a same-directory temporary file."""
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -28,7 +28,21 @@ def atomic_write_bytes(path: Path, content: bytes) -> None:
                 raise OSError(f"Incomplete write: wrote {written} of {len(content)} bytes")
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
+        if overwrite:
+            os.replace(tmp_path, path)
+        else:
+            lock_path = path.with_name(f".{path.name}.lock")
+            lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            try:
+                os.close(lock_fd)
+                if path.exists():
+                    raise FileExistsError(path)
+                os.replace(tmp_path, path)
+            finally:
+                try:
+                    lock_path.unlink()
+                except OSError:
+                    pass
     except OSError as exc:
         if tmp_path is not None and tmp_path.exists():
             try:
@@ -38,13 +52,13 @@ def atomic_write_bytes(path: Path, content: bytes) -> None:
         raise StorageError(f"Failed to write {path}: {exc}") from exc
 
 
-def atomic_write_text(path: Path, content: str) -> None:
+def atomic_write_text(path: Path, content: str, *, overwrite: bool = True) -> None:
     """Atomically write UTF-8 text to path."""
     try:
         encoded = content.encode("utf-8")
     except UnicodeError as exc:
         raise StorageError(f"Failed to encode text for {path}: {exc}") from exc
-    atomic_write_bytes(path, encoded)
+    atomic_write_bytes(path, encoded, overwrite=overwrite)
 
 
 def read_bytes(path: Path) -> bytes:
