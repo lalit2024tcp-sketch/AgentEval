@@ -1,6 +1,6 @@
 """Final report assembly from approved scenarios and existing evaluation results."""
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -12,12 +12,13 @@ from agenteval.core.evaluation.schemas import (
 )
 from agenteval.core.observability.schemas import ObservabilityReport
 from agenteval.core.runner.schemas import EvaluationConfig
-from agenteval.core.scenarios.schemas import Scenario
+from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
+from agenteval.core.spec.schemas import WorkflowSpecification
 
 
 def generate_evaluation_report(
     *,
-    specification_version: str,
+    specification: WorkflowSpecification,
     evaluation_config: EvaluationConfig,
     scenarios: Sequence[Scenario],
     scenario_results: Sequence[ScenarioEvaluationResult],
@@ -25,13 +26,11 @@ def generate_evaluation_report(
     observability_report: ObservabilityReport,
     started_at: datetime,
     completed_at: datetime,
-    expected_boundary_ids: Collection[str],
     model_information: Mapping[str, Any] | None = None,
     execution_metadata: Mapping[str, Any] | None = None,
 ) -> EvaluationReport:
     """Validate version/scenario inputs, then delegate verdict aggregation to the existing evaluator."""
-    if not specification_version.strip():
-        raise ValueError("specification_version cannot be empty.")
+    specification_version = specification.version
     scenario_ids = [scenario.scenario_id for scenario in scenarios]
     if len(scenario_ids) != len(set(scenario_ids)):
         raise ValueError("Approved scenario IDs must be unique.")
@@ -41,6 +40,33 @@ def generate_evaluation_report(
         raise ValueError("Every scenario must match the report specification_version.")
     if any(not scenario.approved for scenario in scenarios):
         raise ValueError("Only approved scenarios can be included in a final report.")
+    agent_ids = {agent.agent_id for agent in specification.agents}
+    for scenario in scenarios:
+        if scenario.target_workflow_id != specification.workflow_id:
+            raise ValueError(
+                f"Scenario {scenario.scenario_id!r} target_workflow_id must match "
+                f"specification workflow_id {specification.workflow_id!r}."
+            )
+        if scenario.evaluation_scope == EvaluationScope.AGENT:
+            if scenario.target_agent_id not in agent_ids:
+                raise ValueError(
+                    f"Scenario {scenario.scenario_id!r} has an unknown or missing target_agent_id."
+                )
+        elif scenario.target_agent_id is not None:
+            raise ValueError(
+                f"Workflow scenario {scenario.scenario_id!r} cannot set target_agent_id."
+            )
+    if evaluation_config.workflow_id != specification.workflow_id:
+        raise ValueError("EvaluationConfig.workflow_id does not match the specification workflow_id.")
+
+    expected_boundary_ids = {
+        *(f"wf:{specification.workflow_id}:should_do:{idx}" for idx in range(1, len(specification.should_do) + 1)),
+        *(
+            f"wf:{specification.workflow_id}:should_not_do:{idx}"
+            for idx in range(1, len(specification.should_not_do) + 1)
+        ),
+        *(boundary.boundary_id for agent in specification.agents for boundary in agent.boundaries),
+    }
 
     metadata = dict(execution_metadata or {})
     report_references = {

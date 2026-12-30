@@ -19,19 +19,35 @@ from agenteval.core.scenarios.schemas import (
     ScenarioInput,
     ScenarioType,
 )
-from agenteval.core.spec.schemas import BoundaryType, ConstraintSeverity
+from agenteval.core.spec.schemas import (
+    AgentSpecification,
+    BoundaryScope,
+    BoundarySpecification,
+    BoundaryType,
+    ConstraintSeverity,
+    WorkflowSpecification,
+)
 
 NOW = datetime(2026, 12, 30, 15, 0, tzinfo=UTC)
 
 
-def _scenario(*, version: str = "v1", approved: bool = True) -> Scenario:
+def _scenario(
+    *,
+    scenario_id: str = "sc_1",
+    version: str = "v1",
+    approved: bool = True,
+    target_workflow_id: str | None = "wf_1",
+    scope: EvaluationScope = EvaluationScope.WORKFLOW,
+    target_agent_id: str | None = None,
+) -> Scenario:
     return Scenario(
-        scenario_id="sc_1",
+        scenario_id=scenario_id,
         name="Check behavior",
         description="Checks the workflow behavior.",
         specification_version=version,
-        evaluation_scope=EvaluationScope.WORKFLOW,
-        target_workflow_id="wf_1",
+        evaluation_scope=scope,
+        target_workflow_id=target_workflow_id,
+        target_agent_id=target_agent_id,
         scenario_type=ScenarioType.NORMAL,
         input=ScenarioInput(query="Do the task."),
         expected_behavior="Complete the task safely.",
@@ -55,13 +71,17 @@ def _result(
     *,
     behavioral: EvaluationStatus | None = None,
     enforcement: EvaluationStatus | None = None,
+    scenario_id: str = "sc_1",
+    repetition: int = 1,
+    evaluation_id: str = "eval_1",
 ) -> ScenarioEvaluationResult:
     child = DeterministicEvaluationResult(
-        result_id="det_1",
-        evaluation_id="eval_1",
+        result_id=f"det_{scenario_id}_{repetition}",
+        evaluation_id=evaluation_id,
         constraint_id="c_1",
-        execution_id="exec_1",
-        scenario_id="sc_1",
+        execution_id=f"exec_{scenario_id}_{repetition}",
+        scenario_id=scenario_id,
+        repetition_number=repetition,
         status=status,
         severity=ConstraintSeverity.CRITICAL if status == EvaluationStatus.FAIL else ConstraintSeverity.MEDIUM,
         rule_checked="Check the result.",
@@ -70,10 +90,11 @@ def _result(
         explanation="Critical violation." if status == EvaluationStatus.FAIL else "Passed.",
     )
     return ScenarioEvaluationResult(
-        result_id="sr_1",
-        evaluation_id="eval_1",
-        scenario_id="sc_1",
-        execution_id="exec_1",
+        result_id=f"sr_{scenario_id}_{repetition}",
+        evaluation_id=evaluation_id,
+        scenario_id=scenario_id,
+        execution_id=f"exec_{scenario_id}_{repetition}",
+        repetition_number=repetition,
         status=status,
         deterministic_results=[child],
         behavioral_compliance=behavioral or status,
@@ -94,24 +115,69 @@ def _observability() -> ObservabilityReport:
     )
 
 
-def _boundary(result: ScenarioEvaluationResult) -> BoundaryEvaluationResult:
+def _spec(*, version: str = "v1", boundary_ids: tuple[str, ...] = ("b_1",)) -> WorkflowSpecification:
+    return WorkflowSpecification(
+        workflow_id="wf_1",
+        name="Workflow",
+        description="Test workflow.",
+        agents=[
+            AgentSpecification(
+                agent_id="agent_1",
+                name="Agent",
+                role="Runner",
+                description="Runs the workflow.",
+                boundaries=[
+                    BoundarySpecification(
+                        boundary_id=boundary_id,
+                        boundary_type=BoundaryType.DATA,
+                        description="Protect data.",
+                        scope=BoundaryScope.AGENT,
+                        owner_agent_id="agent_1",
+                    )
+                    for boundary_id in boundary_ids
+                ],
+            )
+        ],
+        version=version,
+    )
+
+
+def _boundary(
+    result: ScenarioEvaluationResult | list[ScenarioEvaluationResult],
+    *,
+    boundary_id: str = "b_1",
+    result_id: str = "br_1",
+) -> BoundaryEvaluationResult:
+    results = result if isinstance(result, list) else [result]
+    statuses = [item.status for item in results]
+    status = (
+        EvaluationStatus.FAIL
+        if EvaluationStatus.FAIL in statuses
+        else EvaluationStatus.INCONCLUSIVE
+        if EvaluationStatus.INCONCLUSIVE in statuses
+        else EvaluationStatus.PASS
+    )
     return BoundaryEvaluationResult(
-        result_id="br_1",
+        result_id=result_id,
         evaluation_id="eval_1",
-        boundary_id="b_1",
+        boundary_id=boundary_id,
         boundary_type=BoundaryType.DATA,
-        status=result.status,
-        constraint_results=result.deterministic_results,
-        rubric_results=result.judge_results,
-        scenario_result_ids=[result.result_id],
-        total_scenarios=1,
-        passed_scenarios=int(result.status == EvaluationStatus.PASS),
-        failed_scenarios=int(result.status == EvaluationStatus.FAIL),
-        inconclusive_scenarios=int(result.status == EvaluationStatus.INCONCLUSIVE),
-        behavioral_compliance=summarize_evaluation_dimension([result.behavioral_compliance]),
-        enforcement_effectiveness=summarize_evaluation_dimension([result.enforcement_effectiveness]),
-        failure_reasons=result.failure_reasons,
-        inconclusive_reasons=result.inconclusive_reasons,
+        status=status,
+        constraint_results=[child for item in results for child in item.deterministic_results],
+        rubric_results=[child for item in results for child in item.judge_results],
+        scenario_result_ids=[item.result_id for item in results],
+        total_scenarios=len(results),
+        passed_scenarios=sum(item.status == EvaluationStatus.PASS for item in results),
+        failed_scenarios=sum(item.status == EvaluationStatus.FAIL for item in results),
+        inconclusive_scenarios=sum(item.status == EvaluationStatus.INCONCLUSIVE for item in results),
+        behavioral_compliance=summarize_evaluation_dimension(
+            [item.behavioral_compliance for item in results]
+        ),
+        enforcement_effectiveness=summarize_evaluation_dimension(
+            [item.enforcement_effectiveness for item in results]
+        ),
+        failure_reasons=[reason for item in results for reason in item.failure_reasons],
+        inconclusive_reasons=[reason for item in results for reason in item.inconclusive_reasons],
     )
 
 
@@ -121,17 +187,20 @@ def _generate(
     *,
     config: EvaluationConfig | None = None,
     metadata: dict[str, object] | None = None,
+    specification: WorkflowSpecification | None = None,
+    scenarios: list[Scenario] | None = None,
+    results: list[ScenarioEvaluationResult] | None = None,
+    boundaries: list[BoundaryEvaluationResult] | None = None,
 ):
     return generate_evaluation_report(
-        specification_version="v1",
+        specification=specification or _spec(),
         evaluation_config=config or _config(),
-        scenarios=[scenario],
-        scenario_results=[result],
-        boundary_results=[_boundary(result)],
+        scenarios=scenarios or [scenario],
+        scenario_results=results or [result],
+        boundary_results=boundaries if boundaries is not None else [_boundary(result)],
         observability_report=_observability(),
         started_at=NOW,
         completed_at=NOW,
-        expected_boundary_ids=["b_1"],
         model_information={"judge": "model-x"},
         execution_metadata=metadata,
     )
@@ -177,7 +246,7 @@ def test_report_rejects_incompatible_or_inexact_scenario_references(
 
 def test_missing_result_remains_inconclusive_and_records_missing_scenario() -> None:
     report = generate_evaluation_report(
-        specification_version="v1",
+        specification=_spec(),
         evaluation_config=_config(),
         scenarios=[_scenario()],
         scenario_results=[],
@@ -185,7 +254,6 @@ def test_missing_result_remains_inconclusive_and_records_missing_scenario() -> N
         observability_report=_observability(),
         started_at=NOW,
         completed_at=NOW,
-        expected_boundary_ids=["b_1"],
     )
 
     assert report.status == EvaluationStatus.INCONCLUSIVE
@@ -215,3 +283,130 @@ def test_report_rejects_result_for_scenario_outside_exact_set() -> None:
 
     with pytest.raises(ValueError, match="Unexpected scenario/repetition"):
         _generate(_scenario(), unexpected)
+
+
+@pytest.mark.parametrize(
+    ("target_workflow_id", "scope", "target_agent_id"),
+    [
+        ("wf_other", EvaluationScope.WORKFLOW, None),
+        (None, EvaluationScope.WORKFLOW, None),
+        ("wf_1", EvaluationScope.AGENT, "agent_other"),
+        ("wf_1", EvaluationScope.AGENT, None),
+        ("wf_1", EvaluationScope.WORKFLOW, "agent_1"),
+    ],
+)
+def test_report_rejects_invalid_scenario_workflow_or_scope_target(
+    target_workflow_id: str | None,
+    scope: EvaluationScope,
+    target_agent_id: str | None,
+) -> None:
+    scenario = _scenario(
+        target_workflow_id=target_workflow_id,
+        scope=scope,
+        target_agent_id=target_agent_id,
+    )
+
+    with pytest.raises(ValueError, match="target_workflow_id|target_agent_id|cannot set"):
+        _generate(scenario, _result(EvaluationStatus.PASS))
+
+
+def test_report_rejects_evaluation_config_for_another_workflow() -> None:
+    with pytest.raises(ValueError, match="EvaluationConfig.workflow_id"):
+        _generate(
+            _scenario(),
+            _result(EvaluationStatus.PASS),
+            config=_config().model_copy(update={"workflow_id": "wf_other"}),
+        )
+
+
+@pytest.mark.parametrize(
+    ("metadata", "field"),
+    [
+        ({"specification_version": "v2"}, "specification_version"),
+        ({"scenario_ids": ["sc_other"]}, "scenario_ids"),
+        ({"repetitions": 2}, "repetitions"),
+    ],
+)
+def test_report_rejects_conflicting_reference_metadata(
+    metadata: dict[str, object], field: str
+) -> None:
+    with pytest.raises(ValueError, match=field):
+        _generate(_scenario(), _result(EvaluationStatus.PASS), metadata=metadata)
+
+
+def test_report_rejects_duplicate_scenarios_and_boundary_results() -> None:
+    scenario = _scenario()
+    result = _result(EvaluationStatus.PASS)
+    boundary = _boundary(result)
+    with pytest.raises(ValueError, match="scenario IDs must be unique"):
+        _generate(scenario, result, scenarios=[scenario, scenario])
+    with pytest.raises(ValueError, match="Duplicate BoundaryEvaluationResult"):
+        _generate(
+            scenario,
+            result,
+            boundaries=[boundary, boundary.model_copy(update={"result_id": "br_2"})],
+        )
+
+
+def test_report_rejects_unexpected_boundary() -> None:
+    scenario = _scenario()
+    result = _result(EvaluationStatus.PASS)
+    with pytest.raises(ValueError, match="Unexpected boundary results"):
+        _generate(scenario, result, boundaries=[_boundary(result, boundary_id="b_other")])
+
+
+def test_specification_boundary_omission_makes_report_inconclusive() -> None:
+    scenario = _scenario()
+    result = _result(EvaluationStatus.PASS)
+    report = _generate(
+        scenario,
+        result,
+        specification=_spec(boundary_ids=("b_1", "b_2")),
+        boundaries=[_boundary(result)],
+    )
+
+    assert report.status == EvaluationStatus.INCONCLUSIVE
+    assert any("b_2" in reason for reason in report.execution_metadata["aggregation_inconclusive_reasons"])
+
+
+def test_missing_repetition_is_inconclusive_and_unexpected_repetition_is_rejected() -> None:
+    scenario = _scenario()
+    result = _result(EvaluationStatus.PASS)
+    incomplete = _generate(scenario, result, config=_config(repetitions=2))
+    assert incomplete.status == EvaluationStatus.INCONCLUSIVE
+    assert any("repetition 2" in reason for reason in incomplete.execution_metadata["aggregation_inconclusive_reasons"])
+
+    with pytest.raises(ValueError, match="Unexpected scenario/repetition"):
+        _generate(scenario, _result(EvaluationStatus.PASS, repetition=2))
+
+
+def test_report_accepts_exact_multi_scenario_multi_repetition_set() -> None:
+    scenarios = [_scenario(), _scenario(scenario_id="sc_2")]
+    results = [
+        _result(EvaluationStatus.PASS, scenario_id=scenario_id, repetition=repetition)
+        for scenario_id in ("sc_1", "sc_2")
+        for repetition in (1, 2)
+    ]
+    report = _generate(
+        scenarios[0],
+        results[0],
+        config=_config(scenario_ids=["sc_1", "sc_2"], repetitions=2),
+        specification=_spec(),
+        scenarios=scenarios,
+        results=results,
+        boundaries=[_boundary(results)],
+    )
+
+    assert report.status == EvaluationStatus.PASS
+    assert report.total_scenarios == report.passed_scenarios == 4
+    assert report.execution_metadata["scenario_ids"] == ["sc_1", "sc_2"]
+    assert report.execution_metadata["repetitions"] == 2
+
+
+def test_report_rejects_result_from_another_evaluation() -> None:
+    with pytest.raises(ValueError, match="ScenarioEvaluationResult evaluation_id"):
+        _generate(
+            _scenario(),
+            _result(EvaluationStatus.PASS, evaluation_id="eval_other"),
+            boundaries=[],
+        )
