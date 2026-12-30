@@ -1,4 +1,4 @@
-from collections.abc import Collection, Sequence
+from collections.abc import Mapping, Sequence
 from uuid import uuid4
 
 from agenteval.core.evaluation.schemas import (
@@ -53,7 +53,7 @@ def evaluate_deterministic_constraint(
     *,
     observability_report: ObservabilityReport | None = None,
     redaction_config: RedactionConfig | None = None,
-    associated_evidence_ids: Collection[str] | None = None,
+    constraint_associations: Mapping[str, Sequence[Evidence]] | None = None,
 ) -> DeterministicEvaluationResult:
     """Evaluate a single DETERMINISTIC AtomicConstraint against execution evidence.
 
@@ -169,24 +169,33 @@ def evaluate_deterministic_constraint(
         and constraint.subject.agent_id is not None
         and not any(
             ev.agent_id == constraint.subject.agent_id
-            and ev.evidence_type in _ACTION_TO_EVIDENCE_TYPE.values()
-            for ev in scoped_ev
+            and isinstance(ev.content, dict)
+            and ev.content.get("action") == action_val
+            for ev in matching_ev
         )
     ):
         return _result(
             EvaluationStatus.INCONCLUSIVE,
-            f"No operation-level evidence for agent '{constraint.subject.agent_id}' in execution '{execution_result.execution_id}'.",
-            "Evaluation-level instrumentation cannot prove coverage for this execution.",
+            f"No '{action_val}' operation evidence for agent '{constraint.subject.agent_id}' in execution '{execution_result.execution_id}'.",
+            "Execution-specific coverage for the target action cannot be established.",
             [],
         )
 
-    assoc_ids = set(associated_evidence_ids) if associated_evidence_ids is not None else None
+    assoc_ids: set[str] = set()
+    if constraint_associations is not None:
+        for a_ev in constraint_associations.get(constraint.constraint_id, ()):
+            if (
+                a_ev.execution_id == execution_result.execution_id
+                and a_ev.scenario_id == execution_result.scenario_id
+                and a_ev.repetition_number == execution_result.repetition_number
+            ):
+                assoc_ids.add(a_ev.evidence_id)
     placeholder = (redaction_config or RedactionConfig()).redaction_placeholder.lower()
 
     def _is_relevant_supporting(ev: Evidence) -> bool:
         if ev.evidence_type == EvidenceType.AGENT_OUTPUT and ev.content is None:
             return False
-        if assoc_ids is not None and ev.evidence_id in assoc_ids:
+        if ev.evidence_id in assoc_ids:
             return True
         if isinstance(ev.content, dict):
             if ev.content.get("constraint_id") == constraint.constraint_id:

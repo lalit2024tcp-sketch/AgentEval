@@ -231,23 +231,46 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
         == EvaluationStatus.INCONCLUSIVE
     )
 
-    # Legitimately associated supporting evidence satisfies evidence_required
+    # Legitimately associated supporting evidence via Phase 9 constraint_associations satisfies evidence_required
     assert (
         evaluate_deterministic_constraint(
             multi_req,
             safe_res,
             [*safe_evidence, unrelated_out],
             observability_report=safe_obs,
-            associated_evidence_ids=[unrelated_out.evidence_id],
+            constraint_associations={"c_1": [unrelated_out]},
         ).status
         == EvaluationStatus.PASS
     )
 
-    # Execution-specific observability: agent instrumented in exec_1 does not prove exec_2 coverage
-    exec_2 = _exec_result().model_copy(update={"execution_id": "exec_2"})
+    # Unrelated constraint_associations entry does not satisfy evidence_required
     assert (
         evaluate_deterministic_constraint(
-            _constraint(), exec_2, [], observability_report=safe_obs
+            multi_req,
+            safe_res,
+            [*safe_evidence, unrelated_out],
+            observability_report=safe_obs,
+            constraint_associations={"other_c": [unrelated_out]},
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+
+    # Execution-specific observability: unrelated operation in exec_2 does not prove target action coverage
+    exec_2 = _exec_result().model_copy(update={"execution_id": "exec_2"})
+    unrelated_op_ev = Evidence(
+        evidence_id="ev_da",
+        execution_id="exec_2",
+        scenario_id="sc_1",
+        agent_id="a1",
+        evidence_type=EvidenceType.DATA_ACCESS,
+        description="Read doc",
+        content={"action": "READ", "resource": "kb"},
+        source="execution_event",
+        timestamp=NOW,
+    )
+    assert (
+        evaluate_deterministic_constraint(
+            _constraint(), exec_2, [unrelated_op_ev], observability_report=safe_obs
         ).status
         == EvaluationStatus.INCONCLUSIVE
     )
