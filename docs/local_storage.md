@@ -119,10 +119,11 @@ Phase 11.4 evaluation artifacts use the existing `evaluation_id` path and record
 exact `specification_version`, aggregated `EvaluationReport`, individual
 `ExecutionResult` traces, `Evidence`, and the `RedactionConfig` used. The bundle is
 written as one immutable file after validating scenario, execution, event, evidence,
-constraint, rubric, and boundary references against the approved baseline. Execution
-outputs and metadata follow capture settings; retrieved content follows its separate
-retention setting; persisted values are redacted through the existing redaction
-policy. Existing approved scenario persistence remains version-local in
+constraint, rubric, and boundary references against the approved baseline. Evidence
+must belong to the referenced execution, scenario, and repetition. Execution outputs
+and metadata follow capture settings; nested retrieved content follows its separate
+retention setting; persisted free-text values are redacted through the existing
+redaction policy. Existing approved scenario persistence remains version-local in
 `versions/<version_id>/scenarios.json`.
 
 The contracts module exposes a typing-only serializer interface that accepts either

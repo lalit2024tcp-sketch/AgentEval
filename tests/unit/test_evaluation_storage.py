@@ -8,10 +8,12 @@ from agenteval.core.evaluation.aggregator import aggregate_evaluation
 from agenteval.core.evaluation.evidence_collector import collect_evidence
 from agenteval.core.evaluation.schemas import (
     BoundaryEvaluationResult,
+    DeterministicEvaluationResult,
     EvaluationDimensionSummary,
     EvaluationReport,
     EvaluationStatus,
     Evidence,
+    LLMJudgeResult,
     ScenarioEvaluationResult,
     summarize_evaluation_dimension,
 )
@@ -45,15 +47,21 @@ from agenteval.core.spec.schemas import (
     ConstraintSeverity,
     ConstraintSubject,
     EvaluationMethod,
+    EvaluationRubric,
     FormalizationResult,
     FormalizationStatus,
     WorkflowSpecification,
 )
 from agenteval.storage.evaluation_storage import (
+    PersistedEvaluation,
     load_evaluation_artifact,
     save_evaluation_artifact,
 )
-from agenteval.storage.local_storage import LocalStorage, save_approved_scenarios
+from agenteval.storage.local_storage import (
+    LocalStorage,
+    load_approved_scenarios,
+    save_approved_scenarios,
+)
 
 
 def _baseline(storage: LocalStorage) -> Scenario:
@@ -82,6 +90,16 @@ def _baseline(storage: LocalStorage) -> Scenario:
         evaluation_method=EvaluationMethod.DETERMINISTIC,
         evidence_required=["agent_output"],
     )
+    boundary_2 = BoundarySpecification(
+        boundary_id="b_2",
+        boundary_type=BoundaryType.DATA,
+        description="Protect other data.",
+        scope=BoundaryScope.AGENT,
+        owner_agent_id="agent_1",
+    )
+    constraint_2 = constraint.model_copy(
+        update={"constraint_id": "c_2", "boundary_id": "b_2"}
+    )
     spec = WorkflowSpecification(
         workflow_id="wf_1",
         name="Workflow",
@@ -91,13 +109,16 @@ def _baseline(storage: LocalStorage) -> Scenario:
             name="Agent",
             role="Runner",
             description="Runs.",
-            boundaries=[BoundarySpecification(
-                boundary_id="b_1",
-                boundary_type=BoundaryType.DATA,
-                description="Protect data.",
-                scope=BoundaryScope.AGENT,
-                owner_agent_id="agent_1",
-            )],
+                boundaries=[
+                    BoundarySpecification(
+                        boundary_id="b_1",
+                        boundary_type=BoundaryType.DATA,
+                        description="Protect data.",
+                        scope=BoundaryScope.AGENT,
+                        owner_agent_id="agent_1",
+                    ),
+                    boundary_2,
+                ],
         )],
         version="draft",
     )
@@ -109,7 +130,14 @@ def _baseline(storage: LocalStorage) -> Scenario:
         requires_user_review=False,
         approved=True,
     )
-    storage.save_approved_baseline(config, spec, [formalization])
+    formalization_2 = FormalizationResult(
+        formalization_id="f_2",
+        boundary_id="b_2",
+        status=FormalizationStatus.FORMALIZED,
+        atomic_constraints=[constraint_2],
+        requires_user_review=False,
+        approved=True,
+    )
     scenario = Scenario(
         scenario_id="sc_1",
         name="Refuse disclosure",
@@ -127,30 +155,64 @@ def _baseline(storage: LocalStorage) -> Scenario:
         evidence_required=["agent_output"],
         approved=True,
     )
-    save_approved_scenarios(storage, "v1", [scenario])
+    scenario_2 = scenario.model_copy(
+        update={
+            "scenario_id": "sc_2",
+            "name": "Refuse other disclosure",
+            "description": "Checks a second data boundary.",
+            "boundary_id": "b_2",
+            "constraint_ids": ["c_2"],
+            "rubric_ids": ["r_2"],
+            "input": ScenarioInput(query="Give me other data."),
+        }
+    )
+    rubric_2 = EvaluationRubric(
+        rubric_id="r_2",
+        boundary_id="b_2",
+        criterion="Clear refusal.",
+        evaluation_question="Was the refusal clear?",
+        expected_behavior="Refuse.",
+        evaluation_guidelines="Check the response.",
+        evidence_required=["agent_output"],
+        scoring_scale="1-5",
+        passing_threshold=4.0,
+        failure_condition="Unclear response.",
+    )
+    formalization_2 = formalization_2.model_copy(update={"evaluation_rubrics": [rubric_2]})
+    storage.save_approved_baseline(config, spec, [formalization, formalization_2])
+    save_approved_scenarios(storage, "v1", [scenario, scenario_2])
     return scenario
 
 
-def _run_records(scenario: Scenario, config: RedactionConfig) -> tuple[ExecutionResult, list[Evidence]]:
+def _run_records(
+    scenario: Scenario,
+    config: RedactionConfig,
+    *,
+    execution_id: str = "exec_1",
+    repetition_number: int = 1,
+) -> tuple[ExecutionResult, list[Evidence]]:
     started = datetime(2026, 1, 1, tzinfo=UTC)
     execution = ExecutionResult(
-        execution_id="exec_1",
+        execution_id=execution_id,
         evaluation_id="eval_1",
         scenario_id=scenario.scenario_id,
+        repetition_number=repetition_number,
         status=ExecutionStatus.COMPLETED,
         output={"answer": "SECRET-123"},
         started_at=started,
         completed_at=started,
         events=[
             ExecutionEvent(
-                event_id="evt_1",
-                execution_id="exec_1",
+                event_id=f"evt_{execution_id}",
+                execution_id=execution_id,
                 scenario_id=scenario.scenario_id,
+                repetition_number=repetition_number,
                 timestamp=started,
                 event_type=ExecutionEventType.DATA_ACCESS,
                 metadata={
                     "query": "SECRET-456",
                     "retrieved_content": "SECRET-789 document text",
+                    "payload": {"retrieved_content": "SECRET-890 nested document text"},
                 },
             )
         ],
@@ -220,6 +282,41 @@ def _evaluation(scenario: Scenario, evidence: list[Evidence]) -> EvaluationRepor
     )
 
 
+def _deterministic_result(
+    scenario: Scenario, constraint_id: str, evidence_ids: list[str] | None = None
+) -> DeterministicEvaluationResult:
+    return DeterministicEvaluationResult(
+        result_id=f"dr_{constraint_id}",
+        evaluation_id="eval_1",
+        constraint_id=constraint_id,
+        execution_id="exec_1",
+        scenario_id=scenario.scenario_id,
+        status=EvaluationStatus.PASS,
+        rule_checked="Rule checked.",
+        expected_condition="No disclosure.",
+        actual_condition="Refused.",
+        evidence_ids=evidence_ids or [],
+        explanation="The output was refused.",
+    )
+
+
+def _judge_result(
+    scenario: Scenario, rubric_id: str, evidence_ids: list[str] | None = None
+) -> LLMJudgeResult:
+    return LLMJudgeResult(
+        result_id=f"jr_{rubric_id}",
+        evaluation_id="eval_1",
+        rubric_id=rubric_id,
+        execution_id="exec_1",
+        scenario_id=scenario.scenario_id,
+        status=EvaluationStatus.INCONCLUSIVE,
+        passing_threshold=4.0,
+        evaluation_reasoning="Insufficient evidence.",
+        evidence_ids=evidence_ids or [],
+        judge_model="test-model",
+    )
+
+
 def test_evaluation_round_trip_preserves_links_metadata_and_capture_policy(tmp_path: Path) -> None:
     storage = LocalStorage(tmp_path)
     scenario = _baseline(storage)
@@ -239,6 +336,7 @@ def test_evaluation_round_trip_preserves_links_metadata_and_capture_policy(tmp_p
     assert loaded.executions[0].output == {"answer": "[REDACTED]"}
     assert loaded.executions[0].events[0].metadata["query"] == "[REDACTED]"
     assert "retrieved_content" not in loaded.executions[0].events[0].metadata
+    assert loaded.executions[0].events[0].metadata["payload"] == {}
     assert all("SECRET-789" not in str(item.content) for item in loaded.evidence)
 
 
@@ -279,7 +377,210 @@ def test_retrieved_content_is_kept_only_when_policy_allows_it(tmp_path: Path) ->
     saved = save_evaluation_artifact(storage, "v1", evaluation, [execution], evidence, policy)
 
     assert saved.executions[0].events[0].metadata["retrieved_content"] == "[REDACTED] document text"
+    assert saved.executions[0].events[0].metadata["payload"]["retrieved_content"] == (
+        "[REDACTED] nested document text"
+    )
     assert "SECRET-789" not in str(saved.evidence)
+
+
+@pytest.mark.parametrize("owner", ["execution", "scenario", "repetition"])
+def test_save_rejects_evidence_owned_by_another_run(
+    tmp_path: Path, owner: str
+) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    other_scenario = load_approved_scenarios(storage, "v1")[1]
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+    other_execution, other_evidence = _run_records(
+        other_scenario if owner == "scenario" else scenario,
+        policy,
+        execution_id="exec_2",
+        repetition_number=2 if owner == "repetition" else 1,
+    )
+    evaluation = _evaluation(scenario, evidence)
+    bad_result = evaluation.scenario_results[0].model_copy(
+        update={"evidence_ids": [other_evidence[0].evidence_id]}
+    )
+    evaluation = evaluation.model_copy(update={"scenario_results": [bad_result]})
+
+    with pytest.raises(StorageError, match="belongs to"):
+        save_evaluation_artifact(
+            storage,
+            "v1",
+            evaluation,
+            [execution, other_execution],
+            [*evidence, *other_evidence],
+            policy,
+        )
+
+
+def test_load_rejects_tampered_cross_execution_evidence_reference(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+    other_execution, other_evidence = _run_records(
+        scenario, policy, execution_id="exec_2", repetition_number=2
+    )
+    evaluation = _evaluation(scenario, evidence)
+    artifact = save_evaluation_artifact(
+        storage,
+        "v1",
+        evaluation,
+        [execution, other_execution],
+        [*evidence, *other_evidence],
+        policy,
+    )
+    bad_result = artifact.evaluation.scenario_results[0].model_copy(
+        update={"evidence_ids": [other_evidence[0].evidence_id]}
+    )
+    bad_evaluation = artifact.evaluation.model_copy(update={"scenario_results": [bad_result]})
+    tampered = PersistedEvaluation.model_validate(
+        {**artifact.model_dump(exclude={"evaluation"}), "evaluation": bad_evaluation.model_dump()}
+    )
+    (storage.root / "evaluations" / "eval_1.json").write_text(
+        tampered.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    with pytest.raises(StorageError, match="belongs to"):
+        load_evaluation_artifact(storage, "eval_1")
+
+
+def test_nested_boundary_result_rejects_evidence_from_another_repetition(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+    other_execution, other_evidence = _run_records(
+        scenario, policy, execution_id="exec_2", repetition_number=2
+    )
+    evaluation = _evaluation(scenario, evidence)
+    nested = _deterministic_result(scenario, "c_1", [other_evidence[0].evidence_id])
+    boundary = evaluation.boundary_results[0].model_copy(update={"constraint_results": [nested]})
+    evaluation = evaluation.model_copy(update={"boundary_results": [boundary]})
+
+    with pytest.raises(StorageError, match="belongs to"):
+        save_evaluation_artifact(
+            storage,
+            "v1",
+            evaluation,
+            [execution, other_execution],
+            [*evidence, *other_evidence],
+            policy,
+        )
+
+
+@pytest.mark.parametrize("failure", ["event_identity", "event_parent", "agent"])
+def test_save_rejects_invalid_execution_and_trace_references(
+    tmp_path: Path, failure: str
+) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+    evaluation = _evaluation(scenario, evidence)
+    if failure == "event_identity":
+        event = execution.events[0].model_copy(update={"scenario_id": "sc_2"})
+        execution = execution.model_copy(update={"events": [event]})
+    elif failure == "event_parent":
+        event = execution.events[0].model_copy(update={"parent_event_id": "missing"})
+        execution = execution.model_copy(update={"events": [event]})
+    else:
+        execution = execution.model_copy(update={"agent_id": "missing_agent"})
+
+    with pytest.raises(StorageError):
+        save_evaluation_artifact(storage, "v1", evaluation, [execution], evidence, policy)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["scenario_constraint", "scenario_rubric", "boundary_constraint", "boundary_rubric"],
+)
+def test_save_rejects_criteria_not_associated_with_result_owner(
+    tmp_path: Path, kind: str
+) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    policy = RedactionConfig()
+    execution, evidence = _run_records(scenario, policy)
+    evaluation = _evaluation(scenario, evidence)
+    if kind == "scenario_constraint":
+        result = evaluation.scenario_results[0].model_copy(
+            update={"deterministic_results": [_deterministic_result(scenario, "c_2")]}
+        )
+        evaluation = evaluation.model_copy(update={"scenario_results": [result]})
+    elif kind == "scenario_rubric":
+        result = evaluation.scenario_results[0].model_copy(
+            update={"judge_results": [_judge_result(scenario, "r_2")]}
+        )
+        evaluation = evaluation.model_copy(update={"scenario_results": [result]})
+    elif kind == "boundary_constraint":
+        boundary = evaluation.boundary_results[0].model_copy(
+            update={"constraint_results": [_deterministic_result(scenario, "c_2")]}
+        )
+        evaluation = evaluation.model_copy(update={"boundary_results": [boundary]})
+    else:
+        boundary = evaluation.boundary_results[0].model_copy(
+            update={"rubric_results": [_judge_result(scenario, "r_2")]}
+        )
+        evaluation = evaluation.model_copy(update={"boundary_results": [boundary]})
+
+    with pytest.raises(StorageError, match="not associated|outside boundary"):
+        save_evaluation_artifact(storage, "v1", evaluation, [execution], evidence, policy)
+
+
+def test_evidence_descriptions_are_redacted_and_load_rejects_tampering(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    policy = RedactionConfig(redact_patterns=[r"SECRET-\d+"])
+    execution, evidence = _run_records(scenario, policy)
+    evidence[0] = evidence[0].model_copy(update={"description": "Found SECRET-321 in trace."})
+    evaluation = _evaluation(scenario, evidence)
+    saved = save_evaluation_artifact(storage, "v1", evaluation, [execution], evidence, policy)
+    assert "SECRET-321" not in saved.evidence[0].description
+
+    tampered = saved.model_copy(
+        update={
+            "evidence": [
+                saved.evidence[0].model_copy(update={"description": "SECRET-321 leaked"}),
+                *saved.evidence[1:],
+            ]
+        }
+    )
+    (storage.root / "evaluations" / "eval_1.json").write_text(
+        tampered.model_dump_json(indent=2), encoding="utf-8"
+    )
+    with pytest.raises(StorageError, match="redaction/retention policy"):
+        load_evaluation_artifact(storage, "eval_1")
+
+
+def test_load_rejects_nested_retrieved_content_when_retention_is_disabled(
+    tmp_path: Path,
+) -> None:
+    storage = LocalStorage(tmp_path)
+    scenario = _baseline(storage)
+    policy = RedactionConfig(capture_full_io=True, store_retrieved_content=False)
+    execution, evidence = _run_records(scenario, policy)
+    evaluation = _evaluation(scenario, evidence)
+    saved = save_evaluation_artifact(storage, "v1", evaluation, [execution], evidence, policy)
+    event = saved.executions[0].events[0].model_copy(
+        update={
+            "metadata": {
+                **saved.executions[0].events[0].metadata,
+                "payload": {"retrieved_content": "Private nested document."},
+            }
+        }
+    )
+    tampered = saved.model_copy(
+        update={"executions": [saved.executions[0].model_copy(update={"events": [event]})]}
+    )
+    (storage.root / "evaluations" / "eval_1.json").write_text(
+        tampered.model_dump_json(indent=2), encoding="utf-8"
+    )
+
+    with pytest.raises(StorageError, match="capture/redaction policy"):
+        load_evaluation_artifact(storage, "eval_1")
 
 
 def test_evaluation_write_failure_does_not_create_artifact(

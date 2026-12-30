@@ -1,5 +1,5 @@
-from copy import deepcopy
 import re
+from copy import deepcopy
 from typing import Any
 
 from agenteval.core.observability.schemas import RedactionConfig
@@ -108,5 +108,50 @@ def apply_capture_policy(
         return redact_value(data, cfg)
 
     if not cfg.capture_full_io:
+        retained = _retain_retrieved_content(data, cfg)
+        return redact_value(retained, cfg) if retained is not None else None
+    return redact_value(_filter_retrieved_content(data, cfg), cfg)
+
+
+def _retain_retrieved_content(value: Any, config: RedactionConfig) -> Any | None:
+    """Keep only recursively nested retrieved content when full I/O capture is off."""
+    if not config.store_retrieved_content:
         return None
-    return redact_value(data, cfg)
+    if isinstance(value, dict):
+        retained: dict[Any, Any] = {}
+        for key, item in value.items():
+            if key == "retrieved_content":
+                retained[key] = item
+            else:
+                nested = _retain_retrieved_content(item, config)
+                if nested is not None:
+                    retained[key] = nested
+        return retained or None
+    if isinstance(value, (list, tuple, set)):
+        retained_items = [
+            nested
+            for item in value
+            if (nested := _retain_retrieved_content(item, config)) is not None
+        ]
+        return type(value)(retained_items) if retained_items else None
+    return None
+
+
+def _filter_retrieved_content(value: Any, config: RedactionConfig) -> Any:
+    """Remove retrieved-content fields recursively unless their retention is enabled."""
+    if isinstance(value, dict):
+        filtered: dict[Any, Any] = {}
+        for key, item in value.items():
+            if key == "retrieved_content":
+                if config.store_retrieved_content:
+                    filtered[key] = item
+            else:
+                filtered[key] = _filter_retrieved_content(item, config)
+        return filtered
+    if isinstance(value, list):
+        return [_filter_retrieved_content(item, config) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_filter_retrieved_content(item, config) for item in value)
+    if isinstance(value, set):
+        return {_filter_retrieved_content(item, config) for item in value}
+    return value

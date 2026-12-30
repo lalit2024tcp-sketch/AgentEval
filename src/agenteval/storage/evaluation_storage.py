@@ -116,6 +116,35 @@ def _sanitize_retrieved_content(value: object, config: RedactionConfig) -> objec
     return value
 
 
+def _sanitize_evidence(item: Evidence, config: RedactionConfig) -> Evidence:
+    content = _sanitize_retrieved_content(item.content, config)
+    return item.model_copy(
+        update={
+            "description": redact_value(item.description, config),
+            "content": redact_value(content, config),
+            "source": redact_value(item.source, config),
+        }
+    )
+
+
+def _validate_evidence_ownership(
+    evidence_ids: Sequence[str],
+    identity: tuple[str, str, int],
+    evidence_by_id: dict[str, Evidence],
+    *,
+    owner: str,
+) -> None:
+    for evidence_id in evidence_ids:
+        item = evidence_by_id.get(evidence_id)
+        if item is None:
+            raise ValueError(f"{owner} references unresolved evidence_id {evidence_id!r}.")
+        actual = (item.execution_id, item.scenario_id, item.repetition_number)
+        if actual != identity:
+            raise ValueError(
+                f"{owner} evidence_id {evidence_id!r} belongs to {actual!r}, expected {identity!r}."
+            )
+
+
 def _validate_evaluation_links(
     artifact: PersistedEvaluation,
     specification: WorkflowSpecification,
@@ -217,6 +246,23 @@ def _validate_evaluation_links(
         for boundary in agent.boundaries
         for rubric in boundary.rubrics
     }
+    constraints_by_boundary: dict[str, set[str]] = {}
+    rubrics_by_boundary: dict[str, set[str]] = {}
+    constraints_by_scenario = {scenario.scenario_id: set(scenario.constraint_ids) for scenario in scenarios}
+    rubrics_by_scenario = {scenario.scenario_id: set(scenario.rubric_ids) for scenario in scenarios}
+    for agent in specification.agents:
+        for boundary in agent.boundaries:
+            constraints_by_boundary[boundary.boundary_id] = {
+                item.constraint_id for item in boundary.constraints
+            }
+            rubrics_by_boundary[boundary.boundary_id] = {item.rubric_id for item in boundary.rubrics}
+    for result in formalization:
+        constraints_by_boundary.setdefault(result.boundary_id, set()).update(
+            item.constraint_id for item in result.atomic_constraints
+        )
+        rubrics_by_boundary.setdefault(result.boundary_id, set()).update(
+            item.rubric_id for item in result.evaluation_rubrics
+        )
 
     identities = {
         (run.evaluation_id, run.scenario_id, run.execution_id, run.repetition_number)
@@ -236,6 +282,33 @@ def _validate_evaluation_links(
             known_rubric_ids=rubrics,
             known_evidence_ids=set(evidence_by_id),
         )
+        identity = (
+            scenario_result.execution_id,
+            scenario_result.scenario_id,
+            scenario_result.repetition_number,
+        )
+        _validate_evidence_ownership(
+            scenario_result.evidence_ids, identity, evidence_by_id, owner=scenario_result.result_id
+        )
+        scenario = scenario_by_id[scenario_result.scenario_id]
+        for det in scenario_result.deterministic_results:
+            if det.constraint_id not in constraints_by_scenario[scenario.scenario_id]:
+                raise ValueError(
+                    f"Scenario result {scenario_result.result_id!r} uses constraint "
+                    f"{det.constraint_id!r} not associated with scenario {scenario.scenario_id!r}."
+                )
+            _validate_evidence_ownership(
+                det.evidence_ids, identity, evidence_by_id, owner=det.result_id
+            )
+        for judge in scenario_result.judge_results:
+            if judge.rubric_id not in rubrics_by_scenario[scenario.scenario_id]:
+                raise ValueError(
+                    f"Scenario result {scenario_result.result_id!r} uses rubric "
+                    f"{judge.rubric_id!r} not associated with scenario {scenario.scenario_id!r}."
+                )
+            _validate_evidence_ownership(
+                judge.evidence_ids, identity, evidence_by_id, owner=judge.result_id
+            )
     for boundary_result in evaluation.boundary_results:
         if boundary_result.boundary_id not in boundaries:
             raise ValueError(f"Boundary result references unknown boundary_id {boundary_result.boundary_id!r}.")
@@ -249,6 +322,30 @@ def _validate_evaluation_links(
             known_evidence_ids=set(evidence_by_id),
             authoritative_scenario_results=evaluation.scenario_results,
         )
+        for det in boundary_result.constraint_results:
+            if det.constraint_id not in constraints_by_boundary.get(boundary_result.boundary_id, set()):
+                raise ValueError(
+                    f"Boundary result {boundary_result.result_id!r} uses constraint "
+                    f"{det.constraint_id!r} outside boundary {boundary_result.boundary_id!r}."
+                )
+            _validate_evidence_ownership(
+                det.evidence_ids,
+                (det.execution_id, det.scenario_id, det.repetition_number),
+                evidence_by_id,
+                owner=det.result_id,
+            )
+        for judge in boundary_result.rubric_results:
+            if judge.rubric_id not in rubrics_by_boundary.get(boundary_result.boundary_id, set()):
+                raise ValueError(
+                    f"Boundary result {boundary_result.result_id!r} uses rubric "
+                    f"{judge.rubric_id!r} outside boundary {boundary_result.boundary_id!r}."
+                )
+            _validate_evidence_ownership(
+                judge.evidence_ids,
+                (judge.execution_id, judge.scenario_id, judge.repetition_number),
+                evidence_by_id,
+                owner=judge.result_id,
+            )
 
 
 def _load_and_validate(
@@ -271,6 +368,11 @@ def _load_and_validate(
             for execution in artifact.executions
         ):
             raise ValueError("Persisted execution violates the configured capture/redaction policy.")
+        if any(
+            _sanitize_evidence(item, artifact.redaction_config) != item
+            for item in artifact.evidence
+        ):
+            raise ValueError("Persisted evidence violates the configured redaction/retention policy.")
         _validate_evaluation_links(artifact, baseline.specification, baseline.formalization, scenarios)
     except (ValueError, ValidationError) as exc:
         raise StorageError(f"Invalid persisted evaluation {evaluation_id!r}: {exc}") from exc
@@ -296,7 +398,7 @@ def save_evaluation_artifact(
             specification_version=specification_version,
             evaluation=safe_evaluation,
             executions=safe_executions,
-            evidence=list(evidence),
+            evidence=[_sanitize_evidence(item, redaction_config) for item in evidence],
             redaction_config=redaction_config,
         )
         _validate_evaluation_links(artifact, baseline.specification, baseline.formalization, scenarios)
