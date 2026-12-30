@@ -7,7 +7,11 @@ from agenteval.core.evaluation.schemas import (
     Evidence,
     EvidenceType,
 )
-from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
+from agenteval.core.observability.schemas import (
+    ObservabilityReport,
+    ObservabilityStatus,
+    RedactionConfig,
+)
 from agenteval.core.runner.schemas import ExecutionResult
 from agenteval.core.spec.schemas import (
     AtomicConstraint,
@@ -48,6 +52,7 @@ def evaluate_deterministic_constraint(
     evidence_items: Sequence[Evidence],
     *,
     observability_report: ObservabilityReport | None = None,
+    redaction_config: RedactionConfig | None = None,
 ) -> DeterministicEvaluationResult:
     """Evaluate a single DETERMINISTIC AtomicConstraint against execution evidence.
 
@@ -158,12 +163,17 @@ def evaluate_deterministic_constraint(
     ]
     matching_ev = [ev for ev in scoped_ev if ev.evidence_type == target_ev_type]
 
-    present_types = {ev.evidence_type for ev in scoped_ev}
+    placeholder = (redaction_config or RedactionConfig()).redaction_placeholder.lower()
+    present_types = {
+        ev.evidence_type
+        for ev in scoped_ev
+        if ev.evidence_type != EvidenceType.AGENT_OUTPUT or ev.content is not None
+    }
     missing_req = [t.value for t in required_types if t != target_ev_type and t not in present_types]
     if missing_req:
         return _result(
             EvaluationStatus.INCONCLUSIVE,
-            f"Missing required evidence categories: {missing_req}.",
+            f"Missing or uncaptured required evidence categories: {missing_req}.",
             "Required supporting evidence category is unavailable.",
             [],
         )
@@ -184,7 +194,7 @@ def evaluate_deterministic_constraint(
             continue
         if resource_kw is not None:
             res = ev.content.get("resource")
-            if not isinstance(res, str) or "[redacted]" in res.lower():
+            if not isinstance(res, str) or placeholder in res.lower():
                 unmatchable_redacted = True
                 continue
             if res.strip().lower() != resource_kw:

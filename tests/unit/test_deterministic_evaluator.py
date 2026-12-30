@@ -199,3 +199,15 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
     # Multiple required evidence categories: missing supporting category -> INCONCLUSIVE
     multi_req = _constraint().model_copy(update={"evidence_required": ["tool_call", "agent_output"]})
     assert evaluate_deterministic_constraint(multi_req, safe_res, safe_evidence, observability_report=safe_obs).status == EvaluationStatus.INCONCLUSIVE
+
+    # Custom redaction placeholder <MASKED> -> INCONCLUSIVE
+    from agenteval.core.observability.schemas import RedactionConfig
+
+    masked_cfg = RedactionConfig(redact_patterns=[r"delete_db"], redaction_placeholder="<MASKED>")
+    masked_ev = collect_evidence(res, masked_cfg)
+    assert (
+        evaluate_deterministic_constraint(
+            _constraint(), res, masked_ev, observability_report=obs, redaction_config=masked_cfg
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
