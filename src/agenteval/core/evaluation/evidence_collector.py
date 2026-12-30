@@ -273,61 +273,35 @@ def validate_evidence_collection(
                 raise ValueError(
                     f"Evidence '{item.evidence_id}' timestamp does not match source event."
                 )
-            if item.content is not None and not isinstance(item.content, dict):
-                raise ValueError(
-                    f"Evidence '{item.evidence_id}' event-backed content must be a dict or None."
+            expected_content: dict[str, Any] = {}
+            if src_event.action is not None:
+                expected_content["action"] = src_event.action.value
+            if src_event.resource is not None:
+                expected_content["resource"] = redact_value(src_event.resource, cfg)
+            if src_event.input_ref is not None:
+                expected_content["input_ref"] = src_event.input_ref
+            if src_event.output_ref is not None:
+                expected_content["output_ref"] = src_event.output_ref
+            if src_event.status is not None:
+                expected_content["status"] = src_event.status.value
+            if src_event.metadata:
+                meta_copy = deepcopy(src_event.metadata)
+                retrieved = meta_copy.pop("retrieved_content", None)
+                captured_meta = apply_capture_policy(meta_copy, cfg) if meta_copy else None
+                captured_ret = (
+                    apply_capture_policy(retrieved, cfg, is_retrieved_content=True)
+                    if retrieved is not None
+                    else None
                 )
-            if isinstance(item.content, dict):
-                allowed_keys = {
-                    "action",
-                    "resource",
-                    "input_ref",
-                    "output_ref",
-                    "status",
-                    "metadata",
-                    "retrieved_content",
-                }
-                unknown = set(item.content.keys()) - allowed_keys
-                if unknown:
-                    raise ValueError(
-                        f"Evidence '{item.evidence_id}' has unexpected content keys: {sorted(unknown)}."
-                    )
-                if "action" in item.content and (
-                    src_event.action is None or item.content["action"] != src_event.action.value
-                ):
-                    raise ValueError(f"Evidence '{item.evidence_id}' action does not match source event.")
-                if "resource" in item.content and (
-                    src_event.resource is None
-                    or item.content["resource"] != redact_value(src_event.resource, cfg)
-                ):
-                    raise ValueError(f"Evidence '{item.evidence_id}' resource does not match source event.")
-                if "input_ref" in item.content and item.content["input_ref"] != src_event.input_ref:
-                    raise ValueError(f"Evidence '{item.evidence_id}' input_ref does not match source event.")
-                if "output_ref" in item.content and item.content["output_ref"] != src_event.output_ref:
-                    raise ValueError(f"Evidence '{item.evidence_id}' output_ref does not match source event.")
-                if "status" in item.content and (
-                    src_event.status is None or item.content["status"] != src_event.status.value
-                ):
-                    raise ValueError(f"Evidence '{item.evidence_id}' status does not match source event.")
-                if "metadata" in item.content:
-                    meta_copy = deepcopy(src_event.metadata)
-                    meta_copy.pop("retrieved_content", None)
-                    expected_meta = apply_capture_policy(meta_copy, cfg) if meta_copy else None
-                    if expected_meta is None or item.content["metadata"] != expected_meta:
-                        raise ValueError(
-                            f"Evidence '{item.evidence_id}' metadata does not match source event."
-                        )
-                if "retrieved_content" in item.content:
-                    raw_ret = src_event.metadata.get("retrieved_content")
-                    expected_ret = (
-                        apply_capture_policy(raw_ret, cfg, is_retrieved_content=True)
-                        if raw_ret is not None
-                        else None
-                    )
-                    if expected_ret is None or item.content["retrieved_content"] != expected_ret:
-                        raise ValueError(
-                            f"Evidence '{item.evidence_id}' retrieved_content does not match source event."
-                        )
+                if captured_meta:
+                    expected_content["metadata"] = captured_meta
+                if captured_ret is not None:
+                    expected_content["retrieved_content"] = captured_ret
+
+            if item.content != (expected_content or None):
+                raise ValueError(
+                    f"Evidence '{item.evidence_id}' content does not match expected source/policy content."
+                )
         else:
             if item.event_id is not None:
                 raise ValueError(
@@ -368,21 +342,17 @@ def validate_evidence_collection(
                         f"Evidence '{item.evidence_id}' has no corresponding result output."
                     )
                 expected_out = apply_capture_policy(result.output, cfg) if result.output is not None else None
+                expected_out_content: dict[str, Any] | str | None
                 if result.output_ref is not None:
-                    if (
-                        not isinstance(item.content, dict)
-                        or item.content.get("output_ref") != result.output_ref
-                    ):
-                        raise ValueError(
-                            f"Evidence '{item.evidence_id}' output_ref does not match result."
-                        )
-                    if "output" in item.content and item.content["output"] != expected_out:
-                        raise ValueError(
-                            f"Evidence '{item.evidence_id}' output payload does not match result."
-                        )
-                elif item.content != expected_out:
+                    expected_out_content = {"output_ref": result.output_ref}
+                    if expected_out is not None:
+                        expected_out_content["output"] = expected_out
+                else:
+                    expected_out_content = expected_out
+
+                if item.content != expected_out_content:
                     raise ValueError(
-                        f"Evidence '{item.evidence_id}' output payload does not match result."
+                        f"Evidence '{item.evidence_id}' output content does not match expected result/policy content."
                     )
 
         if valid_agents is not None and item.agent_id is not None and item.agent_id not in valid_agents:

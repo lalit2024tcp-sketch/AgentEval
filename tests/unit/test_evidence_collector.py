@@ -391,11 +391,22 @@ def test_validate_and_associate_evidence_with_scenario() -> None:
     with pytest.raises(ValueError, match="does not match scenario"):
         associate_evidence_with_scenario([ev_constraint.model_copy(update={"scenario_id": "other"})], sc_ns)
 
-    # Event-backed & result-backed content integrity checks
-    with pytest.raises(ValueError, match="unexpected content keys"):
+    # Event-backed & result-backed content integrity & completeness checks
+    with pytest.raises(ValueError, match="expected source/policy content"):
         validate_evidence_collection([items[0].model_copy(update={"content": {"fabricated": 1}})], res, sc)
-    with pytest.raises(ValueError, match="status does not match"):
+    with pytest.raises(ValueError, match="expected source/policy content"):
         validate_evidence_collection([items[0].model_copy(update={"content": {"status": "FAILED"}})], res, sc)
+    with pytest.raises(ValueError, match="expected source/policy content"):
+        validate_evidence_collection([items[0].model_copy(update={"content": "raw"})], res, sc)
+    with pytest.raises(ValueError, match="output content does not match"):
+        validate_evidence_collection([res_out_ev.model_copy(update={"content": {"fabricated": True}})], res, sc)
+
+    # Missing required output when capture_full_io=True is rejected
+    res_with_ref = res.model_copy(update={"output_ref": "ref_1"})
+    items_no_io = collect_evidence(res_with_ref, RedactionConfig(capture_full_io=False))
+    validate_evidence_collection(items_no_io, res_with_ref, sc, redaction_config=RedactionConfig(capture_full_io=False))
+    with pytest.raises(ValueError, match="output content does not match"):
+        validate_evidence_collection(items_no_io, res_with_ref, sc, redaction_config=RedactionConfig(capture_full_io=True))
     with pytest.raises(ValueError, match="timestamp does not match"):
         validate_evidence_collection(
             [items[0].model_copy(update={"timestamp": datetime(2026, 12, 30, 11, 0, 0, tzinfo=timezone.utc)})],
@@ -408,16 +419,6 @@ def test_validate_and_associate_evidence_with_scenario() -> None:
             res,
             sc,
         )
-
-    # Redaction-aware content integrity: non-dict event content, fabricated resource/metadata, fabricated error/output
-    with pytest.raises(ValueError, match="must be a dict"):
-        validate_evidence_collection([items[0].model_copy(update={"content": "raw"})], res, sc)
-    with pytest.raises(ValueError, match="resource does not match"):
-        validate_evidence_collection([items[0].model_copy(update={"content": {"resource": "fake"}})], res, sc)
-    with pytest.raises(ValueError, match="metadata does not match"):
-        validate_evidence_collection([items[0].model_copy(update={"content": {"metadata": {"x": 1}}})], res, sc)
-    with pytest.raises(ValueError, match="output payload does not match"):
-        validate_evidence_collection([res_out_ev.model_copy(update={"content": {"fabricated": True}})], res, sc)
 
     err_res = ExecutionResult(
         execution_id="exec_1",
