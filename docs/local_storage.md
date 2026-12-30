@@ -118,5 +118,9 @@ cross-artifact validation.
 The contracts module exposes a typing-only serializer interface that accepts either
 one schema model or a collection validated by `TypeAdapter`, plus canonical relative
 path names. Domain models keep their own identifiers and provenance fields; there is
-no universal metadata model. Actual serializers, reads, writes, artifact lifecycle,
-and report generation remain outside this phase.
+no universal metadata model. The Phase 11.2 file foundation reads and writes bytes or
+UTF-8 text locally. Serializer-backed writes dump before creating a temporary file,
+then flush, fsync, and atomically replace from the target directory; reads load bytes
+through the matching serializer. Filesystem and serialization failures surface as
+`StorageError`. Higher-level artifact lifecycle and report generation remain outside
+this phase.
