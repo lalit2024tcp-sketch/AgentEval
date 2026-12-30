@@ -147,9 +147,39 @@ def test_assess_observability_validation_and_provenance() -> None:
 
     with pytest.raises(ValueError, match="negative"):
         assess_observability("eval_1", [], total_expected_operations=-1)
+    with pytest.raises(ValueError, match="negative"):
+        assess_observability("eval_1", [], partially_observed_operations=-1)
     with pytest.raises(ValueError, match="belongs to evaluation"):
         assess_observability("eval_1", [_result(eval_id="other")])
     with pytest.raises(ValueError, match="Duplicate execution_id"):
         assess_observability("eval_1", [_result("exec_1"), _result("exec_1")])
+    with pytest.raises(ValueError, match="Duplicate event_id"):
+        assess_observability("eval_1", [_result(events=[_op_event("e1"), _op_event("e1")])])
+    with pytest.raises(ValueError, match="non-empty string"):
+        assess_observability("eval_1", [_result(events=[_op_event("e1", operation_id="   ")])])
+    with pytest.raises(ValueError, match="non-empty string"):
+        assess_observability("eval_1", [_result(events=[_op_event("e1", operation_id=123)])])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="reused for unrelated operations"):
+        assess_observability(
+            "eval_1",
+            [_result(events=[_op_event("e1", agent_id="a1", operation_id="op1"), _op_event("e2", agent_id="a2", operation_id="op1")])],
+        )
+    with pytest.raises(ValueError, match="unknown agent_id"):
+        assess_observability(
+            "eval_1",
+            [_result(events=[_op_event("e1", agent_id="unknown")])],
+            configured_agent_ids=["a1"],
+        )
     with pytest.raises(ValueError, match="blank"):
         assess_observability("eval_1", [], unobserved_paths=["   "])
+
+    # denominator_verified=True with missing operation_id still withholds FULL & coverage_percentage
+    missing_corr = assess_observability(
+        "eval_1",
+        [_result(events=[_op_event("e1")])],
+        configured_agent_ids=["a1"],
+        total_expected_operations=1,
+        denominator_verified=True,
+    )
+    assert missing_corr.overall_status == ObservabilityStatus.PARTIAL
+    assert missing_corr.coverage_percentage is None

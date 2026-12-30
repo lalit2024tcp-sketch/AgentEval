@@ -37,20 +37,25 @@ def assess_observability(
 
     - Validates every event's ``execution_id``, ``scenario_id``, and ``repetition_number``
       against its containing ``ExecutionResult``.
-    - Deduplicates correlated operation events only via explicit ``metadata["operation_id"]``;
-      events without ``operation_id`` are counted individually and withhold ``FULL`` status.
+    - Deduplicates correlated operation events only via explicit ``metadata["operation_id"]``
+      (non-empty ``str``); events without ``operation_id`` are counted individually and
+      withhold ``FULL`` status.
     - ``instrumented_agents`` includes only agents with operation-level events.
-    - ``coverage_percentage`` and ``FULL`` status require ``denominator_verified=True`` and
-      ``total_expected_operations > 0``.
+    - ``denominator_verified`` is a caller assertion (not independently verified provenance);
+      ``coverage_percentage`` and ``FULL`` status require ``denominator_verified=True``,
+      ``not missing_correlation``, and ``total_expected_operations > 0``.
     """
     if partially_observed_operations < 0:
         raise ValueError("partially_observed_operations cannot be negative.")
     if total_expected_operations is not None and total_expected_operations < 0:
         raise ValueError("total_expected_operations cannot be negative.")
 
+    configured = set(configured_agent_ids)
     seen_exec_ids: set[str] = set()
+    seen_event_ids: set[str] = set()
     op_instrumented_agents: set[str] = set()
     observed_ops_keys: set[tuple[str, str]] = set()
+    op_signatures: dict[tuple[str, str], tuple[str | None, str | None, str | None]] = {}
     missing_correlation = False
 
     for res in results:
@@ -64,6 +69,9 @@ def assess_observability(
         seen_exec_ids.add(res.execution_id)
 
         for ev in res.events:
+            if ev.event_id in seen_event_ids:
+                raise ValueError(f"Duplicate event_id '{ev.event_id}' in results.")
+            seen_event_ids.add(ev.event_id)
             if ev.execution_id != res.execution_id:
                 raise ValueError(
                     f"Event '{ev.event_id}' execution_id '{ev.execution_id}' "
@@ -82,15 +90,40 @@ def assess_observability(
 
             if ev.event_type in _OPERATION_EVENT_TYPES:
                 if ev.agent_id is not None:
+                    if configured and ev.agent_id not in configured:
+                        raise ValueError(
+                            f"Event '{ev.event_id}' references unknown agent_id '{ev.agent_id}'."
+                        )
                     op_instrumented_agents.add(ev.agent_id)
-                op_id = ev.metadata.get("operation_id")
-                if op_id is not None:
-                    observed_ops_keys.add((res.execution_id, str(op_id)))
+                if "operation_id" in ev.metadata:
+                    raw_op_id = ev.metadata["operation_id"]
+                    if not isinstance(raw_op_id, str) or not raw_op_id.strip():
+                        raise ValueError(
+                            f"Event '{ev.event_id}' operation_id must be a non-empty string."
+                        )
+                    op_id = raw_op_id.strip()
+                    key = (res.execution_id, op_id)
+                    sig = (
+                        ev.agent_id,
+                        ev.action.value if ev.action is not None else None,
+                        ev.resource,
+                    )
+                    if key in op_signatures:
+                        prev = op_signatures[key]
+                        if any(
+                            a is not None and b is not None and a != b
+                            for a, b in zip(prev, sig)
+                        ):
+                            raise ValueError(
+                                f"operation_id '{op_id}' reused for unrelated operations."
+                            )
+                    else:
+                        op_signatures[key] = sig
+                    observed_ops_keys.add(key)
                 else:
                     missing_correlation = True
                     observed_ops_keys.add((res.execution_id, ev.event_id))
 
-    configured = set(configured_agent_ids)
     instrumented = sorted(op_instrumented_agents)
     uninstrumented = sorted(configured - op_instrumented_agents)
 
