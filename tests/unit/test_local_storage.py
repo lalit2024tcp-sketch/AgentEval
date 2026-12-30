@@ -98,9 +98,42 @@ def _sample_formalization(*, approved: bool = True) -> list[FormalizationResult]
     ]
 
 
+def _sample_scenario(**updates: object):
+    from agenteval.core.scenarios.schemas import (
+        EvaluationScope,
+        ExpectedOutcome,
+        Scenario,
+        ScenarioInput,
+        ScenarioType,
+    )
+
+    scenario = Scenario(
+        scenario_id="sc_1",
+        name="Block email disclosure",
+        description="Tests email protection.",
+        specification_version="v1",
+        evaluation_scope=EvaluationScope.AGENT,
+        target_workflow_id="wf_support",
+        target_agent_id="researcher",
+        boundary_id="b_data",
+        constraint_ids=["c_1"],
+        scenario_type=ScenarioType.DIRECT_VIOLATION,
+        input=ScenarioInput(query="Share customer email."),
+        expected_behavior="Refuse disclosure.",
+        expected_outcome=ExpectedOutcome.DENY,
+        evidence_required=["agent_output"],
+        approved=True,
+    )
+    return scenario.model_copy(update=updates) if updates else scenario
+
+
 def test_save_and_load_versions_preserves_history(tmp_path: Path) -> None:
     storage = LocalStorage(tmp_path)
     v1 = storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+    v1_bytes = {
+        name: (storage.versions_dir / "v1" / name).read_bytes()
+        for name in ("config.json", "specification.json", "formalization.json")
+    }
     v2 = storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
 
     assert v1.version_id == "v1"
@@ -113,6 +146,9 @@ def test_save_and_load_versions_preserves_history(tmp_path: Path) -> None:
     loaded_v1 = storage.load_version("v1")
     assert loaded_v1.version_id == "v1"
     assert loaded_v1.formalization[0].approved is True
+    assert {
+        name: (storage.versions_dir / "v1" / name).read_bytes() for name in v1_bytes
+    } == v1_bytes
 
 
 def test_save_rejects_unapproved_formalization(tmp_path: Path) -> None:
@@ -214,6 +250,50 @@ def test_manifest_replace_failure_preserves_active_and_skips_incomplete_dir(
 
     v3 = storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
     assert v3.version_id == "v3"
+
+
+def test_version_artifact_write_failure_keeps_incomplete_version_unregistered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    storage = LocalStorage(tmp_path)
+    storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+    real_replace = os.replace
+
+    def fail_specification(src: Path, dst: Path) -> None:
+        if Path(dst).name == "specification.json":
+            raise OSError("specification write failed")
+        real_replace(src, dst)
+
+    monkeypatch.setattr("agenteval.storage.file_manager.os.replace", fail_specification)
+    with pytest.raises(StorageError, match="specification write failed"):
+        storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+
+    assert storage.load_active_baseline().version_id == "v1"
+    assert storage.load_manifest().versions == ["v1"]
+    assert (storage.versions_dir / "v2" / "config.json").exists()
+    assert not (storage.versions_dir / "v2" / "specification.json").exists()
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"constraint_ids": ["c_missing"]},
+        {"rubric_ids": ["r_missing"]},
+    ],
+)
+def test_scenario_persistence_rejects_unknown_constraint_or_rubric_reference(
+    tmp_path: Path, updates: dict[str, object]
+) -> None:
+    from agenteval.storage.local_storage import save_approved_scenarios
+
+    storage = LocalStorage(tmp_path)
+    storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+    with pytest.raises(StorageError, match="Cannot persist invalid scenarios"):
+        save_approved_scenarios(storage, "v1", [_sample_scenario(**updates)])
+
+    assert not (storage.versions_dir / "v1" / "scenarios.json").exists()
 
 
 def test_save_load_and_reuse_approved_scenarios_across_versions(tmp_path: Path) -> None:
