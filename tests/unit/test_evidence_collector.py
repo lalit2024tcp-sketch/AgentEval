@@ -323,18 +323,34 @@ def test_validate_and_associate_evidence_with_scenario() -> None:
     )
     items = collect_evidence(res)
     validate_evidence_collection(items, res, sc, known_agent_ids=["researcher"])
-    assoc = associate_evidence_with_scenario(items, sc)
-    assert set(assoc.keys()) == {"c_1", "r_1"}
-    assert len(assoc["c_1"]) == 2
+    assoc = associate_evidence_with_scenario(items, sc, known_constraint_ids=["c_1"])
+    assert assoc["associations"] == {"c_1": [], "r_1": []}
+    assert assoc["verified_references"] == ["c_1"]
+    assert assoc["unresolved_references"] == ["r_1"]
+
+    # Scenario/result mismatch rejected even when evidence_items is empty
+    with pytest.raises(ValueError, match="does not match scenario"):
+        validate_evidence_collection([], res, sc.model_copy(update={"scenario_id": "sc_other"}))
+
+    # Duplicate source event_id rejected
+    dup_ev_res = res.model_copy(update={"events": [ev, ev]})
+    with pytest.raises(ValueError, match="Duplicate event_id"):
+        validate_evidence_collection([], dup_ev_res, sc)
 
     # Duplicate evidence_id
-    with pytest.raises(ValueError, match="Duplicate"):
+    with pytest.raises(ValueError, match="Duplicate evidence_id"):
         validate_evidence_collection([items[0], items[0]], res, sc)
 
     # Missing event_id
     bad_event_ev = items[0].model_copy(update={"event_id": "missing_evt"})
     with pytest.raises(ValueError, match="missing event_id"):
         validate_evidence_collection([bad_event_ev], res, sc)
+
+    # Provenance mismatch: wrong evidence_type or agent_id vs source event
+    with pytest.raises(ValueError, match="does not match source event type"):
+        validate_evidence_collection([items[0].model_copy(update={"evidence_type": EvidenceType.ERROR})], res, sc)
+    with pytest.raises(ValueError, match="does not match source event agent_id"):
+        validate_evidence_collection([items[0].model_copy(update={"agent_id": "other"})], res, sc)
 
     # Invalid provenance source
     bad_src_ev = items[0].model_copy(update={"source": "fabricated"})
