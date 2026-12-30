@@ -9,7 +9,7 @@ from agenteval.core.llm import LLMProvider
 from agenteval.storage.local_storage import LocalStorage
 
 
-def _execute[T](operation: Callable[[], T]) -> T | None:
+def _execute[T](operation: Callable[[], T]) -> T:
     """Run a module operation and translate domain failures into a CLI failure."""
     try:
         return operation()
@@ -46,9 +46,6 @@ def run_command(
 ) -> None:
     """Run an evaluation using the approved local setup."""
     baseline = _execute(lambda: LocalStorage(project_root).load_active_baseline())
-    if baseline is None:  # The operation either returns a baseline or exits on a domain error.
-        raise typer.Exit(code=1)
-
     typer.echo(
         f"Loaded approved baseline {baseline.version_id} "
         f"for workflow '{baseline.specification.workflow_id}'."

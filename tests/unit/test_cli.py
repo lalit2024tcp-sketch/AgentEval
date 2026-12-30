@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from typer.testing import CliRunner
 
@@ -53,6 +54,52 @@ def test_cli_command_translates_domain_error_to_exit(monkeypatch: object, tmp_pa
     result = runner.invoke(app, ["scenarios", "--project-root", str(tmp_path)])
     assert result.exit_code == 1
     assert "Error: scenario workflow failed" in result.output
+
+
+def test_init_command_translates_domain_error_to_exit(monkeypatch: object, tmp_path: Path) -> None:
+    from pytest import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+
+    def fail_init(**_: object) -> None:
+        raise ScenarioError("init failed")
+
+    monkeypatch.setattr("agenteval.cli.commands.run_init", fail_init)
+    result = runner.invoke(app, ["init", "--config", str(tmp_path / "agenteval.yaml")])
+    assert result.exit_code == 1
+    assert "Error: init failed" in result.output
+
+
+def test_run_command_displays_loaded_baseline(monkeypatch: object, tmp_path: Path) -> None:
+    from pytest import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+    baseline = SimpleNamespace(version_id="v3", specification=SimpleNamespace(workflow_id="wf"))
+    monkeypatch.setattr(
+        "agenteval.cli.commands.LocalStorage.load_active_baseline",
+        lambda _: baseline,
+    )
+    result = runner.invoke(app, ["run", "--project-root", str(tmp_path)])
+    assert result.exit_code == 0
+    assert "Loaded approved baseline v3 for workflow 'wf'." in result.output
+    assert "Scenario execution is not implemented yet." in result.output
+
+
+def test_cli_command_propagates_unexpected_exception(monkeypatch: object, tmp_path: Path) -> None:
+    from pytest import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+
+    def fail(**_: object) -> list[object]:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(
+        "agenteval.cli.commands.run_scenarios_workflow",
+        fail,
+    )
+    result = runner.invoke(app, ["scenarios", "--project-root", str(tmp_path)])
+    assert isinstance(result.exception, RuntimeError)
+    assert str(result.exception) == "unexpected"
 
 
 def test_cli_run_fails_cleanly_when_baseline_missing_or_invalid(tmp_path: Path) -> None:
