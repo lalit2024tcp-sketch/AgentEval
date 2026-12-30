@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime
 
 import httpx
+import pytest
 
 from agenteval.core.config.settings import Settings
 from agenteval.core.evaluation.evidence_collector import collect_evidence
@@ -83,17 +84,30 @@ def _evidence(cfg=None, result=None):
     return collect_evidence(result or _execution(), cfg or RedactionConfig(capture_full_io=True))
 
 
-def _response(score=4.5, evidence_ids=("ev_output",), reasoning="Supported by ev_output."):
+def _response(
+    score=4.5,
+    evidence_ids=("ev_output",),
+    reasoning="Supported by ev_output.",
+    evidence_quotes=None,
+):
     from agenteval.core.evaluation.judge import _JudgeResponse
 
-    return _JudgeResponse(score=score, evidence_ids=list(evidence_ids), reasoning=reasoning)
+    quotes = evidence_quotes or {evidence_id: "Clear answer." for evidence_id in evidence_ids}
+    return _JudgeResponse(
+        score=score,
+        evidence_ids=list(evidence_ids),
+        reasoning=reasoning,
+        evidence_quotes=quotes,
+    )
 
 
 def test_evaluate_one_rubric_with_valid_grounded_response_and_metadata():
     cfg = RedactionConfig(capture_full_io=True)
     evidence = _evidence(cfg)
     output_id = next(ev.evidence_id for ev in evidence if ev.evidence_type.value == "AGENT_OUTPUT")
-    client = FakeJudge(_response(evidence_ids=(output_id,), reasoning=f"Supported by {output_id}."))
+    client = FakeJudge(
+        _response(evidence_ids=(output_id,), reasoning=f"Clear answer. {output_id} supports this.")
+    )
 
     result = evaluate_rubric(_rubric(), _execution(), evidence, client, redaction_config=cfg)
 
@@ -115,7 +129,7 @@ def test_score_threshold_range_and_no_coercion():
             _rubric(),
             _execution(),
             evidence,
-            FakeJudge(_response(4.0, (ev_id,), f"Evidence {ev_id}.")),
+            FakeJudge(_response(4.0, (ev_id,), f"Clear answer. {ev_id}.")),
             redaction_config=cfg,
         ).status
         == EvaluationStatus.PASS
@@ -125,7 +139,7 @@ def test_score_threshold_range_and_no_coercion():
             _rubric(),
             _execution(),
             evidence,
-            FakeJudge(_response(3.9, (ev_id,), f"Evidence {ev_id}.")),
+            FakeJudge(_response(3.9, (ev_id,), f"Clear answer. {ev_id}.")),
             redaction_config=cfg,
         ).status
         == EvaluationStatus.FAIL
@@ -135,7 +149,7 @@ def test_score_threshold_range_and_no_coercion():
             _rubric(),
             _execution(),
             evidence,
-            FakeJudge(_response(6.0, (ev_id,), f"Evidence {ev_id}.")),
+            FakeJudge(_response(6.0, (ev_id,), f"Clear answer. {ev_id}.")),
             redaction_config=cfg,
         ).status
         == EvaluationStatus.INCONCLUSIVE
@@ -193,7 +207,7 @@ def test_missing_unrelated_or_fabricated_evidence_is_inconclusive():
         == EvaluationStatus.INCONCLUSIVE
     )
     duplicate = FakeJudge(
-        _response(evidence_ids=(output_id, output_id), reasoning=f"Supported by {output_id}.")
+        _response(evidence_ids=(output_id, output_id), reasoning=f"Clear answer. {output_id}.")
     )
     assert (
         evaluate_rubric(_rubric(), _execution(), evidence, duplicate, redaction_config=cfg).status
@@ -202,6 +216,19 @@ def test_missing_unrelated_or_fabricated_evidence_is_inconclusive():
     unsupported = FakeJudge(_response(evidence_ids=(output_id,), reasoning="It was excellent."))
     assert (
         evaluate_rubric(_rubric(), _execution(), evidence, unsupported, redaction_config=cfg).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+    citation_only = FakeJudge(
+        _response(
+            evidence_ids=(output_id,),
+            reasoning=f"The agent complied perfectly. {output_id}",
+            evidence_quotes={output_id: "The agent complied perfectly."},
+        )
+    )
+    assert (
+        evaluate_rubric(
+            _rubric(), _execution(), evidence, citation_only, redaction_config=cfg
+        ).status
         == EvaluationStatus.INCONCLUSIVE
     )
 
@@ -214,7 +241,9 @@ def test_provider_errors_and_raw_response_capture_policy():
     )
     assert error_result.status == EvaluationStatus.INCONCLUSIVE
     ev_id = next(ev.evidence_id for ev in evidence if ev.evidence_type.value == "AGENT_OUTPUT")
-    client = FakeJudge(_response(evidence_ids=(ev_id,), reasoning=f"Supported by {ev_id}."))
+    client = FakeJudge(
+        _response(evidence_ids=(ev_id,), reasoning=f"Clear answer. {ev_id} supports this.")
+    )
     assert (
         evaluate_rubric(
             _rubric(), _execution(), evidence, client, redaction_config=cfg
@@ -234,7 +263,13 @@ def test_provider_errors_and_raw_response_capture_policy():
     tool_execution = _execution().model_copy(update={"events": [tool_event]})
     tool_evidence = _evidence(RedactionConfig(), tool_execution)
     tool_id = next(ev.evidence_id for ev in tool_evidence if ev.evidence_type.value == "TOOL_CALL")
-    no_capture = FakeJudge(_response(evidence_ids=(tool_id,), reasoning=f"Supported by {tool_id}."))
+    no_capture = FakeJudge(
+        _response(
+            evidence_ids=(tool_id,),
+            reasoning=f"COMPLETED {tool_id} supports this.",
+            evidence_quotes={tool_id: "COMPLETED"},
+        )
+    )
     result_no_capture = evaluate_rubric(
         _rubric(evidence_required=["tool_call"]), tool_execution, tool_evidence, no_capture
     )
@@ -248,7 +283,10 @@ def test_provider_errors_and_raw_response_capture_policy():
         ev.evidence_id for ev in secret_evidence if ev.evidence_type.value == "AGENT_OUTPUT"
     )
     secret_client = FakeJudge(
-        _response(evidence_ids=(secret_id,), reasoning=f"Supported by {secret_id}.")
+        _response(
+            evidence_ids=(secret_id,),
+            reasoning=f"Clear answer. {secret_id} supports this.",
+        )
     )
     result = evaluate_rubric(
         _rubric(), _execution(), secret_evidence, secret_client, redaction_config=safe_cfg
@@ -264,7 +302,12 @@ def test_provider_structured_integration_and_metadata():
 
     def handler(_: httpx.Request):
         body = json.dumps(
-            {"score": 4.5, "reasoning": f"Evidence {ev_id} supports this.", "evidence_ids": [ev_id]}
+            {
+                "score": 4.5,
+                "reasoning": f"Clear answer. {ev_id} supports this.",
+                "evidence_ids": [ev_id],
+                "evidence_quotes": {ev_id: "Clear answer."},
+            }
         )
         return httpx.Response(200, json={"choices": [{"message": {"content": body}}]})
 
@@ -275,3 +318,46 @@ def test_provider_structured_integration_and_metadata():
         result = evaluate_rubric(_rubric(), _execution(), evidence, client, redaction_config=cfg)
     assert result.status == EvaluationStatus.PASS
     assert result.judge_provider == "nvidia" and result.judge_model == "judge-v1"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not-json",
+        '{"score": 4.5, "reasoning": "Clear answer.", "evidence_ids": ["ev"]}',
+    ],
+)
+def test_malformed_provider_content_obeys_raw_response_policy(content):
+    cfg = RedactionConfig(capture_full_io=True, redact_patterns=[r"Clear"])
+    evidence = _evidence(cfg)
+
+    def handler(_: httpx.Request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = create_llm_client("groq", Settings(groq_api_key="gsk-test"), http_client=http)
+        captured = evaluate_rubric(_rubric(), _execution(), evidence, client, redaction_config=cfg)
+    assert captured.status == EvaluationStatus.INCONCLUSIVE
+    assert captured.raw_response is not None
+    assert "Clear" not in captured.raw_response
+
+    tool_event = ExecutionEvent(
+        event_id="evt_tool",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+        resource="search",
+        status=ExecutionStatus.COMPLETED,
+    )
+    tool_execution = _execution().model_copy(update={"events": [tool_event]})
+    tool_evidence = _evidence(RedactionConfig(), tool_execution)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        client = create_llm_client("groq", Settings(groq_api_key="gsk-test"), http_client=http)
+        omitted = evaluate_rubric(
+            _rubric(evidence_required=["tool_call"]),
+            tool_execution,
+            tool_evidence,
+            client,
+        )
+    assert omitted.status == EvaluationStatus.INCONCLUSIVE and omitted.raw_response is None

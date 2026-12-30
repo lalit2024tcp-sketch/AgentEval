@@ -111,8 +111,7 @@ class LLMClient:
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             raise IntegrationError(
-                f"LLM provider {self.provider.value!r} returned HTTP "
-                f"{exc.response.status_code}."
+                f"LLM provider {self.provider.value!r} returned HTTP {exc.response.status_code}."
             ) from exc
         except httpx.HTTPError as exc:
             raise IntegrationError(
@@ -128,7 +127,8 @@ class LLMClient:
             return response_model.model_validate(parsed), content
         except (ValueError, KeyError, IndexError, TypeError, ValidationError) as exc:
             raise IntegrationError(
-                f"Invalid structured response from LLM provider {self.provider.value!r}: {exc}"
+                f"Invalid structured response from LLM provider {self.provider.value!r}: {exc}",
+                raw_response=content if "content" in locals() else None,
             ) from exc
 
 
@@ -153,9 +153,7 @@ def create_llm_client(
         else active_settings.nvidia_api_key
     )
     if api_key is None:
-        raise ConfigurationError(
-            f"Missing API key for LLM provider {resolved_provider.value!r}."
-        )
+        raise ConfigurationError(f"Missing API key for LLM provider {resolved_provider.value!r}.")
     return LLMClient(
         provider=resolved_provider,
         api_key=api_key,
