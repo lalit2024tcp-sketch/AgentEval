@@ -231,6 +231,27 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
         == EvaluationStatus.INCONCLUSIVE
     )
 
+    # Legitimately associated supporting evidence satisfies evidence_required
+    assert (
+        evaluate_deterministic_constraint(
+            multi_req,
+            safe_res,
+            [*safe_evidence, unrelated_out],
+            observability_report=safe_obs,
+            associated_evidence_ids=[unrelated_out.evidence_id],
+        ).status
+        == EvaluationStatus.PASS
+    )
+
+    # Execution-specific observability: agent instrumented in exec_1 does not prove exec_2 coverage
+    exec_2 = _exec_result().model_copy(update={"execution_id": "exec_2"})
+    assert (
+        evaluate_deterministic_constraint(
+            _constraint(), exec_2, [], observability_report=safe_obs
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+
     # Missing/malformed action in target evidence -> INCONCLUSIVE (never DENY PASS)
     malformed_ev = Evidence(
         evidence_id="ev_malformed",
