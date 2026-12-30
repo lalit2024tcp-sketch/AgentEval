@@ -1,7 +1,10 @@
 from collections.abc import Sequence
 from uuid import uuid4
 
-from agenteval.core.evaluation.evidence_collector import associate_evidence_with_scenario
+from agenteval.core.evaluation.evidence_collector import (
+    associate_evidence_with_scenario,
+    validate_evidence_collection,
+)
 from agenteval.core.evaluation.schemas import (
     DeterministicEvaluationResult,
     EvaluationStatus,
@@ -179,6 +182,20 @@ def evaluate_deterministic_constraint(
 
     assoc_ids: set[str] = set()
     if scenario is not None and constraint.constraint_id in scenario.constraint_ids:
+        try:
+            validate_evidence_collection(
+                scoped_ev,
+                execution_result,
+                scenario,
+                redaction_config=redaction_config,
+            )
+        except ValueError:
+            return _result(
+                EvaluationStatus.INCONCLUSIVE,
+                "Evidence failed Phase 9 provenance validation.",
+                "Cannot rely on unvalidated or fabricated evidence.",
+                [],
+            )
         assoc_res = associate_evidence_with_scenario(
             scoped_ev, scenario, known_constraint_ids=[constraint.constraint_id]
         )

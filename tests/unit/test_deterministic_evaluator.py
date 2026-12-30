@@ -89,12 +89,12 @@ def test_deterministic_deny_structured_matching_and_agent_attribution() -> None:
     assert fail_res.severity == ConstraintSeverity.CRITICAL
     assert fail_res.evidence_ids == ["ev_hit"]
 
-    # Different agent does not trigger agent-scoped constraint
+    # Different agent does not trigger agent-scoped constraint and cannot establish target-agent coverage
     other_agent = hit.model_copy(update={"evidence_id": "ev_other", "agent_id": "a2"})
-    pass_res = evaluate_deterministic_constraint(
+    other_res = evaluate_deterministic_constraint(
         c, res, [other_agent], observability_report=_obs(instrumented_agents=["a1"])
     )
-    assert pass_res.status == EvaluationStatus.PASS
+    assert other_res.status == EvaluationStatus.INCONCLUSIVE
 
 
 def test_deterministic_inconclusive_on_missing_or_partial_observability_or_unsupported_action() -> None:
@@ -256,6 +256,22 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
         evidence_required=["tool_call", "agent_output"],
         approved=True,
     )
+    full_io_cfg = RedactionConfig(capture_full_io=True)
+    res_with_out = safe_res.model_copy(update={"output": {"answer": "ok", "constraint_id": "c_1"}})
+    collected_with_out = collect_evidence(res_with_out, full_io_cfg)
+    assert (
+        evaluate_deterministic_constraint(
+            multi_req,
+            res_with_out,
+            collected_with_out,
+            observability_report=safe_obs,
+            redaction_config=full_io_cfg,
+            scenario=sc,
+        ).status
+        == EvaluationStatus.PASS
+    )
+
+    # Fabricated/unvalidated evidence fails Phase 9 provenance validation -> INCONCLUSIVE
     assoc_out = unrelated_out.model_copy(update={"content": {"answer": "ok", "constraint_id": "c_1"}})
     assert (
         evaluate_deterministic_constraint(
@@ -265,7 +281,7 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
             observability_report=safe_obs,
             scenario=sc,
         ).status
-        == EvaluationStatus.PASS
+        == EvaluationStatus.INCONCLUSIVE
     )
 
     # Unrelated AGENT_OUTPUT without constraint_id is rejected even when scenario is supplied
