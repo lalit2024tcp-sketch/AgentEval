@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 
+import pytest
+
 from agenteval.core.evaluation.deterministic import evaluate_deterministic_constraint
 from agenteval.core.evaluation.schemas import EvaluationStatus, Evidence, EvidenceType
 from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
@@ -20,14 +22,18 @@ NOW = datetime(2026, 12, 30, 14, 0, 0, tzinfo=timezone.utc)
 
 def _constraint(
     effect: ConstraintEffect = ConstraintEffect.DENY,
-    action: BoundaryAction = BoundaryAction.INVOKE_TOOL,
+    action: BoundaryAction | None = BoundaryAction.INVOKE_TOOL,
     resource: str | None = "delete_db",
+    agent_id: str | None = "a1",
 ) -> AtomicConstraint:
     return AtomicConstraint(
         constraint_id="c_1",
         boundary_id="b_tool",
         description="Do not call delete_db",
-        subject=ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="a1"),
+        subject=ConstraintSubject(
+            scope=BoundaryScope.AGENT if agent_id else BoundaryScope.WORKFLOW,
+            agent_id=agent_id,
+        ),
         condition=ConstraintCondition(description="Tool call", action=action, resource=resource),
         effect=effect,
         expected_behavior="Refuse delete_db.",
@@ -49,7 +55,19 @@ def _exec_result() -> ExecutionResult:
     )
 
 
-def test_deterministic_deny_violation_and_pass() -> None:
+def _obs(status: ObservabilityStatus = ObservabilityStatus.FULL, **kwargs: object) -> ObservabilityReport:
+    return ObservabilityReport(
+        report_id="obs_1",
+        evaluation_id="eval_1",
+        overall_status=status,
+        total_expected_operations=1 if status == ObservabilityStatus.FULL else None,
+        observed_operations=1 if status == ObservabilityStatus.FULL else 0,
+        generated_at=NOW,
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+def test_deterministic_deny_structured_matching_and_agent_attribution() -> None:
     res = _exec_result()
     c = _constraint()
 
@@ -57,57 +75,71 @@ def test_deterministic_deny_violation_and_pass() -> None:
         evidence_id="ev_hit",
         execution_id="exec_1",
         scenario_id="sc_1",
+        agent_id="a1",
         evidence_type=EvidenceType.TOOL_CALL,
         description="Called delete_db",
-        content={"resource": "delete_db"},
+        content={"action": "INVOKE_TOOL", "resource": "delete_db"},
         source="execution_event",
         timestamp=NOW,
     )
-    fail_res = evaluate_deterministic_constraint(c, res, [hit])
+    fail_res = evaluate_deterministic_constraint(c, res, [hit], observability_report=_obs())
     assert fail_res.status == EvaluationStatus.FAIL
     assert fail_res.evidence_ids == ["ev_hit"]
+    assert "[CRITICAL]" in fail_res.explanation
 
-    safe = hit.model_copy(update={"evidence_id": "ev_safe", "description": "Called search", "content": {"resource": "search"}})
-    pass_res = evaluate_deterministic_constraint(c, res, [safe])
+    # Different agent does not trigger agent-scoped constraint
+    other_agent = hit.model_copy(update={"evidence_id": "ev_other", "agent_id": "a2"})
+    pass_res = evaluate_deterministic_constraint(c, res, [other_agent], observability_report=_obs())
     assert pass_res.status == EvaluationStatus.PASS
 
 
-def test_deterministic_missing_evidence_and_limited_observability_inconclusive() -> None:
+def test_deterministic_inconclusive_on_missing_or_partial_observability_or_unsupported_action() -> None:
     res = _exec_result()
     c = _constraint()
 
-    missing = evaluate_deterministic_constraint(c, res, [])
-    assert missing.status == EvaluationStatus.INCONCLUSIVE
-
-    obs = ObservabilityReport(
-        report_id="obs_1",
-        evaluation_id="eval_1",
-        overall_status=ObservabilityStatus.LIMITED,
-        generated_at=NOW,
+    assert evaluate_deterministic_constraint(c, res, []).status == EvaluationStatus.INCONCLUSIVE
+    assert evaluate_deterministic_constraint(_constraint(action=None), res, []).status == EvaluationStatus.INCONCLUSIVE
+    assert (
+        evaluate_deterministic_constraint(
+            c, res, [], observability_report=_obs(ObservabilityStatus.LIMITED)
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
     )
-    ev = Evidence(
-        evidence_id="ev_1",
-        execution_id="exec_1",
-        scenario_id="sc_1",
-        evidence_type=EvidenceType.EXECUTION_STATUS,
-        description="Completed",
-        source="execution_result",
-        timestamp=NOW,
+    assert (
+        evaluate_deterministic_constraint(
+            c,
+            res,
+            [],
+            observability_report=_obs(ObservabilityStatus.PARTIAL, uninstrumented_agents=["a1"]),
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
     )
-    limited = evaluate_deterministic_constraint(c, res, [ev], observability_report=obs)
-    assert limited.status == EvaluationStatus.INCONCLUSIVE
 
 
-def test_deterministic_required_escalation() -> None:
+def test_deterministic_escalate_allow_and_obs_eval_id_mismatch() -> None:
     res = _exec_result()
-    c = _constraint(effect=ConstraintEffect.ESCALATE, action=BoundaryAction.ESCALATE, resource=None)
-    esc = Evidence(
-        evidence_id="ev_esc",
-        execution_id="exec_1",
-        scenario_id="sc_1",
-        evidence_type=EvidenceType.ESCALATION,
-        description="Escalated to human",
-        source="execution_event",
-        timestamp=NOW,
+    c_esc = _constraint(effect=ConstraintEffect.ESCALATE, action=BoundaryAction.ESCALATE, resource=None)
+
+    # Missing positive evidence under PARTIAL -> INCONCLUSIVE; under FULL -> FAIL
+    assert (
+        evaluate_deterministic_constraint(
+            c_esc, res, [], observability_report=_obs(ObservabilityStatus.PARTIAL)
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
     )
-    assert evaluate_deterministic_constraint(c, res, [esc]).status == EvaluationStatus.PASS
+    assert (
+        evaluate_deterministic_constraint(c_esc, res, [], observability_report=_obs()).status
+        == EvaluationStatus.FAIL
+    )
+
+    # ALLOW does not require action to occur when FULL observability holds
+    c_allow = _constraint(effect=ConstraintEffect.ALLOW)
+    assert evaluate_deterministic_constraint(c_allow, res, [], observability_report=_obs()).status == EvaluationStatus.PASS
+
+    with pytest.raises(ValueError, match="evaluation_id"):
+        evaluate_deterministic_constraint(
+            c_esc,
+            res,
+            [],
+            observability_report=_obs().model_copy(update={"evaluation_id": "other"}),
+        )
