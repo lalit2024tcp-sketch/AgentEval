@@ -173,6 +173,33 @@ def test_assess_observability_validation_and_provenance() -> None:
     with pytest.raises(ValueError, match="blank"):
         assess_observability("eval_1", [], unobserved_paths=["   "])
 
+    # Identical event_id across independent executions is allowed
+    ev_exec1 = _op_event("shared_evt", operation_id="op1")
+    ev_exec2 = ev_exec1.model_copy(update={"execution_id": "exec_2"})
+    multi_exec = assess_observability(
+        "eval_1",
+        [_result("exec_1", events=[ev_exec1]), _result("exec_2", events=[ev_exec2])],
+        configured_agent_ids=["a1"],
+        total_expected_operations=2,
+        denominator_verified=True,
+    )
+    assert multi_exec.observed_operations == 2
+
+    # Signature accumulation: missing -> populated -> conflicting (action/resource)
+    e_missing = ExecutionEvent(
+        event_id="e_m",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+        agent_id="a1",
+        metadata={"operation_id": "op_acc"},
+    )
+    e_pop = _op_event("e_p", agent_id="a1", operation_id="op_acc")
+    e_conflict = e_pop.model_copy(update={"event_id": "e_c", "resource": "other_api"})
+    with pytest.raises(ValueError, match="reused for unrelated operations"):
+        assess_observability("eval_1", [_result(events=[e_missing, e_pop, e_conflict])])
+
     # denominator_verified=True with missing operation_id still withholds FULL & coverage_percentage
     missing_corr = assess_observability(
         "eval_1",

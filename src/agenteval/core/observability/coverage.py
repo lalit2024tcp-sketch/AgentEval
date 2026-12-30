@@ -52,7 +52,7 @@ def assess_observability(
 
     configured = set(configured_agent_ids)
     seen_exec_ids: set[str] = set()
-    seen_event_ids: set[str] = set()
+    seen_event_ids: set[tuple[str, str]] = set()
     op_instrumented_agents: set[str] = set()
     observed_ops_keys: set[tuple[str, str]] = set()
     op_signatures: dict[tuple[str, str], tuple[str | None, str | None, str | None]] = {}
@@ -69,9 +69,10 @@ def assess_observability(
         seen_exec_ids.add(res.execution_id)
 
         for ev in res.events:
-            if ev.event_id in seen_event_ids:
-                raise ValueError(f"Duplicate event_id '{ev.event_id}' in results.")
-            seen_event_ids.add(ev.event_id)
+            ev_key = (res.execution_id, ev.event_id)
+            if ev_key in seen_event_ids:
+                raise ValueError(f"Duplicate event_id '{ev.event_id}' in execution '{res.execution_id}'.")
+            seen_event_ids.add(ev_key)
             if ev.execution_id != res.execution_id:
                 raise ValueError(
                     f"Event '{ev.event_id}' execution_id '{ev.execution_id}' "
@@ -117,6 +118,11 @@ def assess_observability(
                             raise ValueError(
                                 f"operation_id '{op_id}' reused for unrelated operations."
                             )
+                        op_signatures[key] = (
+                            prev[0] if prev[0] is not None else sig[0],
+                            prev[1] if prev[1] is not None else sig[1],
+                            prev[2] if prev[2] is not None else sig[2],
+                        )
                     else:
                         op_signatures[key] = sig
                     observed_ops_keys.add(key)
