@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 
 import typer
@@ -6,6 +7,15 @@ from agenteval.cli.init import run_init, run_scenarios_workflow
 from agenteval.core.exceptions import AgentEvalError
 from agenteval.core.llm import LLMProvider
 from agenteval.storage.local_storage import LocalStorage
+
+
+def _execute[T](operation: Callable[[], T]) -> T | None:
+    """Run a module operation and translate domain failures into a CLI failure."""
+    try:
+        return operation()
+    except AgentEvalError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 def init_command(
@@ -23,11 +33,7 @@ def init_command(
     ),
 ) -> None:
     """Initialize or update project evaluation setup."""
-    try:
-        run_init(config_path=config, provider=provider)
-    except AgentEvalError as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+    _execute(lambda: run_init(config_path=config, provider=provider))
 
 
 def run_command(
@@ -39,11 +45,9 @@ def run_command(
     ),
 ) -> None:
     """Run an evaluation using the approved local setup."""
-    try:
-        baseline = LocalStorage(project_root).load_active_baseline()
-    except AgentEvalError as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+    baseline = _execute(lambda: LocalStorage(project_root).load_active_baseline())
+    if baseline is None:  # The operation either returns a baseline or exits on a domain error.
+        raise typer.Exit(code=1)
 
     typer.echo(
         f"Loaded approved baseline {baseline.version_id} "
@@ -72,12 +76,10 @@ def scenarios_command(
     ),
 ) -> None:
     """Generate, review, approve, and persist scenarios for the active baseline."""
-    try:
-        run_scenarios_workflow(
+    _execute(
+        lambda: run_scenarios_workflow(
             project_root=project_root,
             provider=provider,
             reuse_from=reuse_from,
         )
-    except AgentEvalError as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+    )

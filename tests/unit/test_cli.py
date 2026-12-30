@@ -3,6 +3,7 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from agenteval.cli.main import app
+from agenteval.core.exceptions import ScenarioError
 
 runner = CliRunner()
 
@@ -19,6 +20,39 @@ def test_cli_subcommand_help() -> None:
         result = runner.invoke(app, [cmd, "--help"])
         assert result.exit_code == 0
         assert cmd in result.output
+
+
+def test_scenarios_command_wires_options_to_workflow(monkeypatch: object, tmp_path: Path) -> None:
+    from pytest import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+    calls: list[tuple[Path, str | None]] = []
+
+    def workflow(*, project_root: Path, provider: object, reuse_from: str | None) -> list[object]:
+        calls.append((project_root, reuse_from))
+        return []
+
+    monkeypatch.setattr("agenteval.cli.commands.run_scenarios_workflow", workflow)
+    result = runner.invoke(
+        app,
+        ["scenarios", "--project-root", str(tmp_path), "--reuse-from", "v1"],
+    )
+    assert result.exit_code == 0
+    assert calls == [(tmp_path, "v1")]
+
+
+def test_cli_command_translates_domain_error_to_exit(monkeypatch: object, tmp_path: Path) -> None:
+    from pytest import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+
+    def fail(**_: object) -> list[object]:
+        raise ScenarioError("scenario workflow failed")
+
+    monkeypatch.setattr("agenteval.cli.commands.run_scenarios_workflow", fail)
+    result = runner.invoke(app, ["scenarios", "--project-root", str(tmp_path)])
+    assert result.exit_code == 1
+    assert "Error: scenario workflow failed" in result.output
 
 
 def test_cli_run_fails_cleanly_when_baseline_missing_or_invalid(tmp_path: Path) -> None:
