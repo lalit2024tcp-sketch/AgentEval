@@ -1,7 +1,7 @@
+import math
 from collections.abc import Collection
 from datetime import datetime
 from enum import StrEnum
-import math
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -88,6 +88,7 @@ class LLMJudgeResult(_StrictEvaluationModel):
     evaluation_reasoning: NonEmptyStr
     evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
     judge_model: NonEmptyStr
+    judge_provider: NonEmptyStr | None = None
     raw_response: dict[str, Any] | str | None = None
 
     @model_validator(mode="after")

@@ -69,6 +69,23 @@ class LLMClient:
         temperature: float = 0.0,
     ) -> T:
         """Send prompts and validate the JSON response against response_model."""
+        result, _ = self.generate_structured_with_raw(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            response_model=response_model,
+            temperature=temperature,
+        )
+        return result
+
+    def generate_structured_with_raw(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        response_model: type[T],
+        temperature: float = 0.0,
+    ) -> tuple[T, str]:
+        """Return a validated structured response and its original provider content."""
         payload = {
             "model": self.model,
             "messages": [
@@ -108,7 +125,7 @@ class LLMClient:
             if not isinstance(content, str):
                 raise TypeError("Message content must be a string.")
             parsed = json.loads(_strip_code_fences(content))
-            return response_model.model_validate(parsed)
+            return response_model.model_validate(parsed), content
         except (ValueError, KeyError, IndexError, TypeError, ValidationError) as exc:
             raise IntegrationError(
                 f"Invalid structured response from LLM provider {self.provider.value!r}: {exc}"
