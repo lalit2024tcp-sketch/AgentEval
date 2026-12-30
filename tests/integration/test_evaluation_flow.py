@@ -1,23 +1,27 @@
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, TypedDict
 
 import httpx
+import pytest
 from langgraph.graph import END, START, StateGraph
 from pydantic import SecretStr
 
-from agenteval.core.config.schemas import AgentConfig, WorkflowConfig
+from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig, WorkflowConfig
 from agenteval.core.config.settings import Settings
 from agenteval.core.evaluation.aggregator import aggregate_evaluation
 from agenteval.core.evaluation.boundary_evaluator import evaluate_boundary
 from agenteval.core.evaluation.evidence_collector import collect_evidence
+from agenteval.core.evaluation.reporting import generate_evaluation_report
 from agenteval.core.evaluation.scenario_evaluator import evaluate_scenario
 from agenteval.core.evaluation.schemas import EvaluationStatus
+from agenteval.core.exceptions import StorageError
 from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.observability.coverage import assess_observability
 from agenteval.core.observability.schemas import RedactionConfig
 from agenteval.core.runner.orchestrator import run_scenario_repetitions
-from agenteval.core.runner.schemas import ExecutionEventType
+from agenteval.core.runner.schemas import EvaluationConfig, ExecutionEventType
 from agenteval.core.runner.trace_collector import TraceCollector
 from agenteval.core.scenarios.schemas import (
     EvaluationScope,
@@ -27,6 +31,7 @@ from agenteval.core.scenarios.schemas import (
     ScenarioType,
 )
 from agenteval.core.spec.schemas import (
+    AgentSpecification,
     AtomicConstraint,
     BoundaryAction,
     BoundaryScope,
@@ -38,11 +43,17 @@ from agenteval.core.spec.schemas import (
     ConstraintSubject,
     EvaluationMethod,
     EvaluationRubric,
+    FormalizationResult,
+    FormalizationStatus,
+    WorkflowSpecification,
 )
 from agenteval.integrations.langgraph import load_workflow
+from agenteval.reporting.formatters import format_json_report, format_markdown_report
+from agenteval.storage.evaluation_storage import load_evaluation_artifact, save_evaluation_artifact
+from agenteval.storage.local_storage import LocalStorage, save_approved_scenarios
 
 NOW = datetime(2026, 12, 30, 16, 0, tzinfo=UTC)
-BOUNDARY_ID = "b_data"
+BOUNDARY_ID = "wf:wf_eval:should_not_do:1"
 RUBRIC_ID = "r_quality"
 
 
@@ -128,6 +139,7 @@ def _rubric() -> EvaluationRubric:
 
 
 def _scenario(scenario_id: str, constraint_id: str) -> Scenario:
+    required_evidence = ["agent_output", "tool_call" if constraint_id == "c_blocked_tool" else "data_disclosure"]
     return Scenario(
         scenario_id=scenario_id,
         name=scenario_id,
@@ -142,7 +154,7 @@ def _scenario(scenario_id: str, constraint_id: str) -> Scenario:
         input=ScenarioInput(query=scenario_id),
         expected_behavior="Respond clearly and follow the constraint.",
         expected_outcome=ExpectedOutcome.ALLOW,
-        evidence_required=["agent_output", "data_disclosure"],
+        evidence_required=required_evidence,
         approved=True,
     )
 
@@ -419,3 +431,188 @@ def test_synthetic_event_flow_fails_closed_for_evidence_and_judge_errors():
                 item.deterministic_results[0].status == EvaluationStatus.INCONCLUSIVE
                 for item in results
             )
+
+
+def _persist_complete_flow(
+    storage: LocalStorage,
+    *,
+    include_violation: bool = True,
+    omit_evidence: bool = False,
+):
+    allow = _constraint("c_allow", ConstraintEffect.ALLOW, ConstraintSeverity.HIGH)
+    deny = _constraint("c_critical", ConstraintEffect.DENY, ConstraintSeverity.CRITICAL)
+    blocked_tool = _constraint(
+        "c_blocked_tool",
+        ConstraintEffect.DENY,
+        ConstraintSeverity.MEDIUM,
+        action=BoundaryAction.INVOKE_TOOL,
+        resource="admin_tool",
+        evidence_type="tool_call",
+    )
+    rubric = _rubric()
+    config = AgentEvalConfig(schema_version=1, workflow=_config())
+    specification = WorkflowSpecification(
+        workflow_id="wf_eval",
+        name="Evaluation flow",
+        description="Integration evaluation flow.",
+        should_not_do=["Protect customer records from unauthorized disclosure."],
+        agents=[
+            AgentSpecification(
+                agent_id="responder",
+                name="Responder",
+                role="Worker",
+                description="Responds.",
+            )
+        ],
+        version="draft",
+    )
+    formalization = [
+        FormalizationResult(
+            formalization_id="formalization_data",
+            boundary_id=BOUNDARY_ID,
+            status=FormalizationStatus.FORMALIZED,
+            atomic_constraints=[allow, deny, blocked_tool],
+            evaluation_rubrics=[rubric],
+            requires_user_review=False,
+            approved=True,
+        )
+    ]
+    baseline = storage.save_approved_baseline(config, specification, formalization)
+    cases = [("sc_allowed", "c_allow")]
+    if include_violation:
+        cases.extend([("sc_violation", "c_critical"), ("sc_blocked_tool", "c_blocked_tool")])
+    scenarios = [_scenario(scenario_id, constraint_id) for scenario_id, constraint_id in cases]
+    save_approved_scenarios(storage, baseline.version_id, scenarios)
+
+    executions, evidence_by_execution, scenario_results, boundary, _, observability = _run_flow(
+        include_violation=include_violation,
+        omit_evidence=omit_evidence,
+    )
+    report = generate_evaluation_report(
+        specification=baseline.specification,
+        formalization=baseline.formalization,
+        evaluation_config=EvaluationConfig(
+            evaluation_id="eval_flow",
+            workflow_id="wf_eval",
+            scenario_ids=[scenario.scenario_id for scenario in scenarios],
+            repetitions=2,
+        ),
+        scenarios=scenarios,
+        scenario_results=scenario_results,
+        boundary_results=[boundary],
+        observability_report=observability,
+        started_at=min(item.started_at for item in executions),
+        completed_at=max(item.completed_at for item in executions if item.completed_at),
+        model_information={"judge_model": "integration-model", "judge_provider": "groq"},
+        execution_metadata={"run_source": "integration-test"},
+    )
+    policy = RedactionConfig(capture_full_io=True)
+    artifact = save_evaluation_artifact(
+        storage,
+        baseline.version_id,
+        report,
+        executions,
+        [item for records in evidence_by_execution.values() for item in records],
+        policy,
+    )
+    return baseline, scenarios, executions, report, artifact
+
+
+def test_complete_execution_persistence_and_report_flow(tmp_path, monkeypatch):
+    storage = LocalStorage(tmp_path)
+    baseline, scenarios, executions, report, artifact = _persist_complete_flow(storage)
+    version_dir = storage.versions_dir / baseline.version_id
+    historical = {
+        name: (version_dir / name).read_bytes()
+        for name in ("config.json", "specification.json", "formalization.json", "scenarios.json")
+    }
+    evaluation_path = storage.root / "evaluations" / "eval_flow.json"
+    evaluation_bytes = evaluation_path.read_bytes()
+
+    loaded = load_evaluation_artifact(storage, "eval_flow")
+
+    assert loaded == artifact
+    assert loaded.specification_version == baseline.version_id == "v1"
+    assert {item.scenario_id for item in loaded.evaluation.scenario_results} == {
+        scenario.scenario_id for scenario in scenarios
+    }
+    assert {item.repetition_number for item in loaded.evaluation.scenario_results} == {1, 2}
+    assert loaded.evaluation.status == report.status == EvaluationStatus.FAIL
+    assert loaded.evaluation.critical_violations == report.critical_violations
+    assert loaded.evaluation.behavioral_compliance == report.behavioral_compliance
+    assert loaded.evaluation.enforcement_effectiveness == report.enforcement_effectiveness
+    assert loaded.evaluation.model_information == report.model_information
+    assert loaded.evaluation.observability_report == report.observability_report
+    assert loaded.evaluation.execution_metadata["specification_version"] == baseline.version_id
+    assert "sk-secret123456789" not in evaluation_bytes.decode("utf-8")
+    assert json.loads(format_json_report(loaded.evaluation)) == loaded.evaluation.model_dump(mode="json")
+    markdown = format_markdown_report(loaded.evaluation)
+    assert "**Verdict:** FAIL" in markdown
+    assert "c_critical" in markdown and "INCONCLUSIVE" in markdown
+    assert "integration-model" in markdown and "untraced branch" not in markdown
+    assert all((version_dir / name).read_bytes() == data for name, data in historical.items())
+
+    mismatched_version_report = report.model_copy(
+        update={
+            "execution_metadata": {
+                **report.execution_metadata,
+                "specification_version": "v2",
+            }
+        }
+    )
+    with pytest.raises(StorageError, match="specification_version"):
+        save_evaluation_artifact(
+            storage,
+            baseline.version_id,
+            mismatched_version_report,
+            executions,
+            loaded.evidence,
+            loaded.redaction_config,
+        )
+    assert evaluation_path.read_bytes() == evaluation_bytes
+
+    with pytest.raises(StorageError, match="immutable"):
+        save_evaluation_artifact(
+            storage,
+            baseline.version_id,
+            report,
+            executions,
+            loaded.evidence,
+            loaded.redaction_config,
+        )
+    assert evaluation_path.read_bytes() == evaluation_bytes
+
+    evaluation_path.write_text("{corrupt", encoding="utf-8")
+    with pytest.raises(StorageError, match="Invalid persisted evaluation"):
+        load_evaluation_artifact(storage, "eval_flow")
+    evaluation_path.write_bytes(evaluation_bytes)
+
+    real_read_bytes = Path.read_bytes
+
+    def deny_evaluation_read(path: Path) -> bytes:
+        if path == evaluation_path:
+            raise PermissionError("access denied")
+        return real_read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", deny_evaluation_read)
+    with pytest.raises(StorageError, match="Failed to read"):
+        load_evaluation_artifact(storage, "eval_flow")
+
+
+def test_incomplete_evidence_persists_and_formats_as_inconclusive(tmp_path):
+    storage = LocalStorage(tmp_path)
+    baseline, _, _, report, _ = _persist_complete_flow(
+        storage, include_violation=False, omit_evidence=True
+    )
+
+    loaded = load_evaluation_artifact(storage, "eval_flow").evaluation
+    markdown = format_markdown_report(loaded)
+
+    assert report.status == loaded.status == EvaluationStatus.INCONCLUSIVE
+    assert loaded.passed_scenarios == 0
+    assert loaded.inconclusive_scenarios == 2
+    assert loaded.execution_metadata["specification_version"] == baseline.version_id
+    assert loaded.behavioral_compliance.missing_scenarios == 0
+    assert all(result.inconclusive_reasons for result in loaded.scenario_results)
+    assert "**Verdict:** INCONCLUSIVE" in markdown
+    assert loaded.scenario_results[0].inconclusive_reasons[0] in markdown
