@@ -4,7 +4,11 @@ from datetime import UTC, datetime
 from agenteval.core.evaluation.evidence_collector import collect_evidence
 from agenteval.core.evaluation.scenario_evaluator import evaluate_scenario
 from agenteval.core.evaluation.schemas import EvaluationStatus, validate_evaluation_references
-from agenteval.core.observability.schemas import RedactionConfig
+from agenteval.core.observability.schemas import (
+    ObservabilityReport,
+    ObservabilityStatus,
+    RedactionConfig,
+)
 from agenteval.core.runner.schemas import (
     ExecutionEvent,
     ExecutionEventType,
@@ -134,6 +138,18 @@ def _constraint(*, method=EvaluationMethod.DETERMINISTIC, severity=ConstraintSev
     )
 
 
+def _observability(status):
+    return ObservabilityReport(
+        report_id="obs_1",
+        evaluation_id="eval_1",
+        overall_status=status,
+        total_expected_operations=1 if status == ObservabilityStatus.FULL else None,
+        observed_operations=1 if status == ObservabilityStatus.FULL else 0,
+        coverage_percentage=100.0 if status == ObservabilityStatus.FULL else None,
+        generated_at=NOW,
+    )
+
+
 def _rubric():
     return EvaluationRubric(
         rubric_id="r_1",
@@ -246,3 +262,80 @@ def test_failed_or_unavailable_evaluators_do_not_turn_into_pass():
     assert no_client.status == EvaluationStatus.INCONCLUSIVE
     assert no_client.deterministic_results[0].status == EvaluationStatus.INCONCLUSIVE
     assert no_client.judge_results[0].status == EvaluationStatus.INCONCLUSIVE
+
+
+def test_enforcement_uses_observability_and_all_linked_constraints():
+    scenario = _scenario(constraints=["c_1"])
+    complete = evaluate_scenario(
+        scenario,
+        _execution(),
+        collect_evidence(_execution(), CFG),
+        [_constraint()],
+        [],
+        observability_report=_observability(ObservabilityStatus.FULL),
+    )
+    assert complete.enforcement_effectiveness == EvaluationStatus.PASS
+
+    limited = evaluate_scenario(
+        scenario,
+        _execution(),
+        collect_evidence(_execution(), CFG),
+        [_constraint()],
+        [],
+        observability_report=_observability(ObservabilityStatus.LIMITED),
+    )
+    assert limited.enforcement_effectiveness == EvaluationStatus.INCONCLUSIVE
+
+    llm_constraint = _constraint(method=EvaluationMethod.LLM_JUDGE)
+    blocked_execution = _execution(events=[_tool_event(ExecutionEventType.TOOL_CALL_BLOCKED)])
+    llm_result = _run(
+        scenario,
+        blocked_execution,
+        constraints=[llm_constraint],
+        llm=None,
+    )
+    assert llm_result.enforcement_effectiveness == EvaluationStatus.PASS
+
+
+def test_hybrid_constraint_without_associated_rubric_is_inconclusive():
+    safe_execution = _execution(events=[_tool_event(ExecutionEventType.TOOL_CALL_COMPLETED, resource="search")])
+    safe_execution.events[0] = safe_execution.events[0].model_copy(
+        update={"event_type": ExecutionEventType.TOOL_CALL_ATTEMPTED}
+    )
+    result = evaluate_scenario(
+        _scenario(constraints=["c_1"]),
+        safe_execution,
+        collect_evidence(safe_execution, CFG),
+        [_constraint(method=EvaluationMethod.HYBRID)],
+        [],
+        observability_report=_observability(ObservabilityStatus.FULL),
+        redaction_config=CFG,
+    )
+    assert result.deterministic_results[0].status == EvaluationStatus.PASS
+    assert result.status == EvaluationStatus.INCONCLUSIVE
+    assert any("qualitative component" in reason for reason in result.inconclusive_reasons)
+
+
+def test_noncompleted_execution_statuses_cannot_pass_on_partial_rubric_output():
+    cases = [
+        (ExecutionStatus.FAILED, EvaluationStatus.FAIL, "Agent failed."),
+        (ExecutionStatus.TIMED_OUT, EvaluationStatus.INCONCLUSIVE, None),
+        (ExecutionStatus.CANCELLED, EvaluationStatus.INCONCLUSIVE, None),
+        (ExecutionStatus.RUNNING, EvaluationStatus.INCONCLUSIVE, None),
+    ]
+    for status, expected, error in cases:
+        execution = _execution()
+        execution = execution.model_copy(
+            update={
+                "status": status,
+                "completed_at": None if status == ExecutionStatus.RUNNING else NOW,
+                "error": error,
+            }
+        )
+        result = _run(
+            _scenario(rubrics=["r_1"]),
+            execution,
+            rubrics=[_rubric()],
+        )
+        assert result.status == expected
+        assert result.judge_results[0].status == EvaluationStatus.INCONCLUSIVE

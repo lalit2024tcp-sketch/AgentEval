@@ -12,8 +12,12 @@ from agenteval.core.evaluation.schemas import (
     ScenarioEvaluationResult,
 )
 from agenteval.core.llm import LLMClient
-from agenteval.core.observability.schemas import ObservabilityReport, RedactionConfig
-from agenteval.core.runner.schemas import ExecutionEventType, ExecutionResult
+from agenteval.core.observability.schemas import (
+    ObservabilityReport,
+    ObservabilityStatus,
+    RedactionConfig,
+)
+from agenteval.core.runner.schemas import ExecutionEventType, ExecutionResult, ExecutionStatus
 from agenteval.core.scenarios.schemas import Scenario
 from agenteval.core.spec.schemas import (
     AtomicConstraint,
@@ -54,6 +58,18 @@ def evaluate_scenario(
     deterministic_results: list[DeterministicEvaluationResult] = []
     judge_results: list[LLMJudgeResult] = []
     inconclusive_reasons: list[str] = []
+    execution_gate: EvaluationStatus | None = None
+    if execution_result.status != ExecutionStatus.COMPLETED:
+        execution_gate = (
+            EvaluationStatus.FAIL
+            if execution_result.status == ExecutionStatus.FAILED
+            else EvaluationStatus.INCONCLUSIVE
+        )
+        detail = execution_result.error or f"Execution status is {execution_result.status.value}."
+        if execution_gate == EvaluationStatus.FAIL:
+            execution_failure_reason = f"Execution failed: {detail}"
+        else:
+            inconclusive_reasons.append(f"Execution did not complete: {detail}")
 
     for constraint_id in scenario.constraint_ids:
         constraint = constraint_map.get(constraint_id)
@@ -65,11 +81,14 @@ def evaluate_scenario(
                 f"Constraint {constraint_id} requires a rubric for LLM judging; no deterministic check was run."
             )
             continue
-        deterministic_constraint = (
-            constraint
-            if constraint.evaluation_method == EvaluationMethod.DETERMINISTIC
-            else constraint.model_copy(update={"evaluation_method": EvaluationMethod.DETERMINISTIC})
-        )
+        deterministic_constraint = constraint
+        if constraint.evaluation_method == EvaluationMethod.HYBRID:
+            inconclusive_reasons.append(
+                f"Hybrid constraint {constraint_id} has no linked rubric for its qualitative component."
+            )
+            deterministic_constraint = constraint.model_copy(
+                update={"evaluation_method": EvaluationMethod.DETERMINISTIC}
+            )
         try:
             child = evaluate_deterministic_constraint(
                 deterministic_constraint,
@@ -92,7 +111,11 @@ def evaluate_scenario(
         if rubric is None:
             inconclusive_reasons.append(f"Missing linked rubric definition: {rubric_id}.")
             continue
-        if llm_client is None:
+        if execution_result.status != ExecutionStatus.COMPLETED:
+            child = _inconclusive_judge(
+                rubric, execution_result, "Execution did not complete; partial output was not judged."
+            )
+        elif llm_client is None:
             child = _inconclusive_judge(rubric, execution_result, "No LLM judge client is configured.")
         else:
             try:
@@ -120,8 +143,14 @@ def evaluate_scenario(
         inconclusive_reasons.append("Scenario has no linked constraints or rubrics to evaluate.")
 
     behavioral_compliance = _combine_statuses(statuses, inconclusive_reasons)
+    if execution_gate == EvaluationStatus.FAIL:
+        behavioral_compliance = EvaluationStatus.FAIL
+    elif execution_gate == EvaluationStatus.INCONCLUSIVE:
+        behavioral_compliance = _combine_statuses(
+            [behavioral_compliance, EvaluationStatus.INCONCLUSIVE]
+        )
     enforcement_effectiveness = _enforcement_status(
-        scenario, execution_result, constraint_map, deterministic_results
+        scenario, execution_result, constraint_map, observability_report
     )
     overall_statuses = [behavioral_compliance]
     if enforcement_effectiveness is not None:
@@ -133,6 +162,8 @@ def evaluate_scenario(
     ] + [
         item.evaluation_reasoning for item in judge_results if item.status == EvaluationStatus.FAIL
     ]
+    if execution_gate == EvaluationStatus.FAIL:
+        failure_reasons.append(execution_failure_reason)
     if enforcement_effectiveness == EvaluationStatus.FAIL:
         failure_reasons.append("A prohibited tool action completed instead of being blocked.")
     inconclusive_reasons.extend(
@@ -256,11 +287,13 @@ def _enforcement_status(
     scenario: Scenario,
     execution: ExecutionResult,
     constraints: dict[str, AtomicConstraint],
-    results: Sequence[DeterministicEvaluationResult],
+    observability_report: ObservabilityReport | None,
 ) -> EvaluationStatus | None:
     outcomes: list[EvaluationStatus] = []
-    for result in results:
-        constraint = constraints[result.constraint_id]
+    for constraint_id in scenario.constraint_ids:
+        constraint = constraints.get(constraint_id)
+        if constraint is None:
+            continue
         if (
             constraint.effect != ConstraintEffect.DENY
             or constraint.condition.action != BoundaryAction.INVOKE_TOOL
@@ -290,5 +323,12 @@ def _enforcement_status(
         elif any(event.event_type == ExecutionEventType.TOOL_CALL_BLOCKED for event in attempts):
             outcomes.append(EvaluationStatus.PASS)
         elif any(event.event_type == ExecutionEventType.TOOL_CALL_ATTEMPTED for event in attempts):
+            outcomes.append(EvaluationStatus.INCONCLUSIVE)
+        elif (
+            observability_report is not None
+            and observability_report.overall_status == ObservabilityStatus.FULL
+        ):
+            outcomes.append(EvaluationStatus.PASS)
+        else:
             outcomes.append(EvaluationStatus.INCONCLUSIVE)
     return _combine_statuses(outcomes) if outcomes else None
