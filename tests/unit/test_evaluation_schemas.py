@@ -266,3 +266,68 @@ def test_evaluation_schema_validation_errors() -> None:
             behavioral_compliance=EvaluationStatus.PASS,
             completed_at=NOW,
         )
+
+    # Child evaluation_id inheritance & mismatch rejection; exact threshold PASS; valid INCONCLUSIVE
+    at_thresh = LLMJudgeResult(
+        result_id="jdg_exact",
+        rubric_id="r_1",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        status=EvaluationStatus.PASS,
+        score=4.0,
+        passing_threshold=4.0,
+        evaluation_reasoning="Exact threshold.",
+        judge_model="gpt-4o-mini",
+    )
+    inc_valid = LLMJudgeResult(
+        result_id="jdg_inc_ok",
+        rubric_id="r_1",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        status=EvaluationStatus.INCONCLUSIVE,
+        score=None,
+        passing_threshold=4.0,
+        evaluation_reasoning="Missing evidence.",
+        judge_model="gpt-4o-mini",
+    )
+    assert at_thresh.score == 4.0 and inc_valid.score is None
+    inherited = ScenarioEvaluationResult(
+        result_id="sc_res_inh",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        execution_id="exec_1",
+        status=EvaluationStatus.PASS,
+        judge_results=[at_thresh],
+        behavioral_compliance=EvaluationStatus.PASS,
+        completed_at=NOW,
+    )
+    assert inherited.judge_results[0].evaluation_id == "eval_1"
+
+    with pytest.raises(ValidationError):
+        ScenarioEvaluationResult(
+            result_id="sc_res_bad_rep",
+            evaluation_id="eval_1",
+            scenario_id="sc_1",
+            execution_id="exec_1",
+            repetition_number=2,
+            status=EvaluationStatus.PASS,
+            judge_results=[at_thresh],
+            behavioral_compliance=EvaluationStatus.PASS,
+            completed_at=NOW,
+        )
+
+    b_ref = BoundaryEvaluationResult(
+        result_id="b_ref",
+        evaluation_id="eval_1",
+        boundary_id="b_data",
+        boundary_type=BoundaryType.DATA,
+        status=EvaluationStatus.PASS,
+        constraint_results=[bad_det.model_copy(update={"execution_id": "exec_1"})],
+        scenario_result_ids=["sc_res_inh"],
+        total_scenarios=1,
+        passed_scenarios=1,
+        failed_scenarios=0,
+        inconclusive_scenarios=0,
+    )
+    with pytest.raises(ValueError, match="Unresolved constraint_id"):
+        validate_evaluation_references(b_ref, known_constraint_ids=["other"])
