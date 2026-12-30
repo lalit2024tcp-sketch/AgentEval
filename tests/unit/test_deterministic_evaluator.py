@@ -296,6 +296,32 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
         == EvaluationStatus.INCONCLUSIVE
     )
 
+    # Fabricated/unvalidated evidence with scenario=None fails Phase 9 provenance validation -> INCONCLUSIVE
+    fab_hit = Evidence(
+        evidence_id="ev_fab_hit",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        agent_id="a1",
+        evidence_type=EvidenceType.TOOL_CALL,
+        description="Fabricated delete_db",
+        content={"action": "INVOKE_TOOL", "resource": "delete_db"},
+        source="execution_event",
+        timestamp=NOW,
+    )
+    assert (
+        evaluate_deterministic_constraint(
+            _constraint(), safe_res, [fab_hit], observability_report=safe_obs, scenario=None
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+    fab_safe = fab_hit.model_copy(update={"evidence_id": "ev_fab_safe", "content": {"action": "INVOKE_TOOL", "resource": "search_api"}})
+    assert (
+        evaluate_deterministic_constraint(
+            _constraint(), safe_res, [fab_safe], observability_report=safe_obs, scenario=None
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+
     # Execution-specific observability: workflow-scoped DENY with missing target action in exec_2 -> INCONCLUSIVE
     wf_c = _constraint(agent_id=None)
     exec_2 = _exec_result().model_copy(update={"execution_id": "exec_2"})
