@@ -237,3 +237,38 @@ def test_result_level_deduplication_and_error_redaction() -> None:
     assert unrelated_ev.metadata == {"error": "minor warning", "retrieved_content": "doc secret"}
     assert ev3[2].evidence_type == EvidenceType.ERROR
     assert ev3[2].content == {"error": "Auth failed with [REDACTED]"}
+
+
+def test_capture_aware_error_deduplication() -> None:
+    err_msg = "Failed for CUST-99"
+    ev = ExecutionEvent(
+        event_id="evt_fail",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.WORKFLOW_FAILED,
+        status=ExecutionStatus.FAILED,
+        metadata={"error": err_msg},
+    )
+    res = ExecutionResult(
+        execution_id="exec_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        status=ExecutionStatus.FAILED,
+        error=err_msg,
+        started_at=NOW,
+        completed_at=NOW,
+        events=[ev],
+    )
+
+    # capture_full_io=False: event metadata stripped -> result-level ERROR preserved & redacted
+    ev_no_io = collect_evidence(res, RedactionConfig(capture_full_io=False, redact_patterns=[r"CUST-\d+"]))
+    assert [e.evidence_type for e in ev_no_io] == [EvidenceType.ERROR, EvidenceType.ERROR]
+    assert ev_no_io[1].source == "execution_result"
+    assert ev_no_io[1].content == {"error": "Failed for [REDACTED]"}
+
+    # capture_full_io=True: event metadata retained & redacted -> no duplicate result-level ERROR
+    ev_with_io = collect_evidence(res, RedactionConfig(capture_full_io=True, redact_patterns=[r"CUST-\d+"]))
+    assert [e.evidence_type for e in ev_with_io] == [EvidenceType.ERROR]
+    assert ev_with_io[0].content is not None
+    assert ev_with_io[0].content["metadata"] == {"error": "Failed for [REDACTED]"}

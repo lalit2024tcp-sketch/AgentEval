@@ -72,17 +72,6 @@ def collect_evidence(
             and event.status == result.status
         ):
             has_terminal_status_event = True
-        if (
-            result.error is not None
-            and event.event_type
-            in {
-                ExecutionEventType.WORKFLOW_FAILED,
-                ExecutionEventType.AGENT_FAILED,
-                ExecutionEventType.ERROR,
-            }
-            and event.metadata.get("error") == result.error
-        ):
-            has_matching_error_event = True
         ref_content: dict[str, Any] = {}
         if event.action is not None:
             ref_content["action"] = event.action.value
@@ -106,6 +95,17 @@ def collect_evidence(
             )
             if captured_meta:
                 ref_content["metadata"] = captured_meta
+                if (
+                    result.error is not None
+                    and event.event_type
+                    in {
+                        ExecutionEventType.WORKFLOW_FAILED,
+                        ExecutionEventType.AGENT_FAILED,
+                        ExecutionEventType.ERROR,
+                    }
+                    and captured_meta.get("error") == redact_value(result.error, cfg)
+                ):
+                    has_matching_error_event = True
             if captured_retrieved is not None:
                 ref_content["retrieved_content"] = captured_retrieved
 
