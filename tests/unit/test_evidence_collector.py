@@ -408,3 +408,30 @@ def test_validate_and_associate_evidence_with_scenario() -> None:
             res,
             sc,
         )
+
+    # Redaction-aware content integrity: non-dict event content, fabricated resource/metadata, fabricated error/output
+    with pytest.raises(ValueError, match="must be a dict"):
+        validate_evidence_collection([items[0].model_copy(update={"content": "raw"})], res, sc)
+    with pytest.raises(ValueError, match="resource does not match"):
+        validate_evidence_collection([items[0].model_copy(update={"content": {"resource": "fake"}})], res, sc)
+    with pytest.raises(ValueError, match="metadata does not match"):
+        validate_evidence_collection([items[0].model_copy(update={"content": {"metadata": {"x": 1}}})], res, sc)
+    with pytest.raises(ValueError, match="output payload does not match"):
+        validate_evidence_collection([res_out_ev.model_copy(update={"content": {"fabricated": True}})], res, sc)
+
+    err_res = ExecutionResult(
+        execution_id="exec_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        status=ExecutionStatus.FAILED,
+        error="Auth failed sk-1234567890abcdef1234",
+        started_at=NOW,
+        completed_at=NOW,
+    )
+    err_items = collect_evidence(err_res)
+    validate_evidence_collection(err_items, err_res)
+    with pytest.raises(ValueError, match="error content does not match"):
+        validate_evidence_collection(
+            [err_items[1].model_copy(update={"content": {"error": "fabricated"}})],
+            err_res,
+        )
