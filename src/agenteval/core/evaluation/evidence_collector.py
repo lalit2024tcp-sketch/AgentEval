@@ -77,7 +77,12 @@ def collect_evidence(
         if event.action is not None:
             ref_content["action"] = event.action.value
         if event.resource is not None:
-            ref_content["resource"] = redact_value(event.resource, cfg)
+            redacted_res = redact_value(event.resource, cfg)
+            ref_content["resource"] = redacted_res
+            if redacted_res != event.resource:
+                ref_content["redacted"] = True
+                ref_content["redacted_fields"] = ["resource"]
+                ref_content["redaction_placeholder"] = cfg.redaction_placeholder
         if event.input_ref is not None:
             ref_content["input_ref"] = event.input_ref
         if event.output_ref is not None:
@@ -277,7 +282,12 @@ def validate_evidence_collection(
             if src_event.action is not None:
                 expected_content["action"] = src_event.action.value
             if src_event.resource is not None:
-                expected_content["resource"] = redact_value(src_event.resource, cfg)
+                redacted_res = redact_value(src_event.resource, cfg)
+                expected_content["resource"] = redacted_res
+                if redacted_res != src_event.resource:
+                    expected_content["redacted"] = True
+                    expected_content["redacted_fields"] = ["resource"]
+                    expected_content["redaction_placeholder"] = cfg.redaction_placeholder
             if src_event.input_ref is not None:
                 expected_content["input_ref"] = src_event.input_ref
             if src_event.output_ref is not None:

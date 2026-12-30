@@ -164,16 +164,21 @@ def evaluate_deterministic_constraint(
     matching_ev = [ev for ev in scoped_ev if ev.evidence_type == target_ev_type]
 
     placeholder = (redaction_config or RedactionConfig()).redaction_placeholder.lower()
+    def _is_relevant_supporting(ev: Evidence) -> bool:
+        if ev.evidence_type == EvidenceType.AGENT_OUTPUT and ev.content is None:
+            return False
+        if isinstance(ev.content, dict):
+            if ev.content.get("constraint_id") == constraint.constraint_id:
+                return True
+            meta = ev.content.get("metadata")
+            if isinstance(meta, dict) and meta.get("constraint_id") == constraint.constraint_id:
+                return True
+        return False
+
     usable_supporting = [
         ev
         for ev in scoped_ev
-        if ev.evidence_type != target_ev_type
-        and (ev.evidence_type != EvidenceType.AGENT_OUTPUT or ev.content is not None)
-        and (
-            constraint.subject.scope != BoundaryScope.AGENT
-            or constraint.subject.agent_id is None
-            or ev.agent_id == constraint.subject.agent_id
-        )
+        if ev.evidence_type != target_ev_type and _is_relevant_supporting(ev)
     ]
     present_types = {ev.evidence_type for ev in usable_supporting}
     missing_req = [t.value for t in required_types if t != target_ev_type and t not in present_types]

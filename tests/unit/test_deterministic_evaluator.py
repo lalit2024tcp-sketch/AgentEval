@@ -200,14 +200,33 @@ def test_deterministic_with_phase9_evidence_and_observability_outputs() -> None:
     multi_req = _constraint().model_copy(update={"evidence_required": ["tool_call", "agent_output"]})
     assert evaluate_deterministic_constraint(multi_req, safe_res, safe_evidence, observability_report=safe_obs).status == EvaluationStatus.INCONCLUSIVE
 
-    # Custom redaction placeholder <MASKED> -> INCONCLUSIVE
+    # Custom redaction placeholder <MASKED> -> INCONCLUSIVE even without passing redaction_config
     from agenteval.core.observability.schemas import RedactionConfig
 
     masked_cfg = RedactionConfig(redact_patterns=[r"delete_db"], redaction_placeholder="<MASKED>")
     masked_ev = collect_evidence(res, masked_cfg)
     assert (
         evaluate_deterministic_constraint(
-            _constraint(), res, masked_ev, observability_report=obs, redaction_config=masked_cfg
+            _constraint(), res, masked_ev, observability_report=obs
+        ).status
+        == EvaluationStatus.INCONCLUSIVE
+    )
+
+    # Unrelated non-empty AGENT_OUTPUT does not satisfy required evidence_required
+    unrelated_out = Evidence(
+        evidence_id="ev_out_unrel",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        agent_id="a1",
+        evidence_type=EvidenceType.AGENT_OUTPUT,
+        description="Output",
+        content={"answer": "unrelated"},
+        source="execution_result",
+        timestamp=NOW,
+    )
+    assert (
+        evaluate_deterministic_constraint(
+            multi_req, safe_res, [*safe_evidence, unrelated_out], observability_report=safe_obs
         ).status
         == EvaluationStatus.INCONCLUSIVE
     )
