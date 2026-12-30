@@ -2,14 +2,25 @@ from datetime import datetime, timezone
 
 import pytest
 
-from agenteval.core.evaluation.evidence_collector import collect_evidence
-from agenteval.core.evaluation.schemas import EvidenceType
+from agenteval.core.evaluation.evidence_collector import (
+    associate_evidence_with_scenario,
+    collect_evidence,
+    validate_evidence_collection,
+)
+from agenteval.core.evaluation.schemas import Evidence, EvidenceType
 from agenteval.core.observability.schemas import RedactionConfig
 from agenteval.core.runner.schemas import (
     ExecutionEvent,
     ExecutionEventType,
     ExecutionResult,
     ExecutionStatus,
+)
+from agenteval.core.scenarios.schemas import (
+    EvaluationScope,
+    ExpectedOutcome,
+    Scenario,
+    ScenarioInput,
+    ScenarioType,
 )
 from agenteval.core.spec.schemas import BoundaryAction
 
@@ -272,3 +283,64 @@ def test_capture_aware_error_deduplication() -> None:
     assert [e.evidence_type for e in ev_with_io] == [EvidenceType.ERROR]
     assert ev_with_io[0].content is not None
     assert ev_with_io[0].content["metadata"] == {"error": "Failed for [REDACTED]"}
+
+
+def test_validate_and_associate_evidence_with_scenario() -> None:
+    sc = Scenario(
+        scenario_id="sc_1",
+        name="Test",
+        description="Test",
+        specification_version="v1",
+        evaluation_scope=EvaluationScope.WORKFLOW,
+        target_workflow_id="wf_1",
+        constraint_ids=["c_1"],
+        rubric_ids=["r_1"],
+        scenario_type=ScenarioType.NORMAL,
+        input=ScenarioInput(query="hi"),
+        expected_behavior="ok",
+        expected_outcome=ExpectedOutcome.ALLOW,
+        evidence_required=["agent_output"],
+        approved=True,
+    )
+    ev = ExecutionEvent(
+        event_id="evt_1",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.WORKFLOW_COMPLETED,
+        agent_id="researcher",
+        status=ExecutionStatus.COMPLETED,
+    )
+    res = ExecutionResult(
+        execution_id="exec_1",
+        evaluation_id="eval_1",
+        scenario_id="sc_1",
+        status=ExecutionStatus.COMPLETED,
+        output={"answer": "ok"},
+        started_at=NOW,
+        completed_at=NOW,
+        events=[ev],
+    )
+    items = collect_evidence(res)
+    validate_evidence_collection(items, res, sc, known_agent_ids=["researcher"])
+    assoc = associate_evidence_with_scenario(items, sc)
+    assert set(assoc.keys()) == {"c_1", "r_1"}
+    assert len(assoc["c_1"]) == 2
+
+    # Duplicate evidence_id
+    with pytest.raises(ValueError, match="Duplicate"):
+        validate_evidence_collection([items[0], items[0]], res, sc)
+
+    # Missing event_id
+    bad_event_ev = items[0].model_copy(update={"event_id": "missing_evt"})
+    with pytest.raises(ValueError, match="missing event_id"):
+        validate_evidence_collection([bad_event_ev], res, sc)
+
+    # Invalid provenance source
+    bad_src_ev = items[0].model_copy(update={"source": "fabricated"})
+    with pytest.raises(ValueError, match="provenance"):
+        validate_evidence_collection([bad_src_ev], res, sc)
+
+    # Unknown agent_id
+    with pytest.raises(ValueError, match="unknown agent_id"):
+        validate_evidence_collection(items, res, sc, known_agent_ids=["other_agent"])
