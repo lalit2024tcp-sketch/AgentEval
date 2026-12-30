@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from agenteval.cli.main import app
 from agenteval.core.config.settings import Settings
+from agenteval.core.exceptions import StorageError
 from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.spec.schemas import BoundaryType, FormalizationStatus
 from agenteval.storage.local_storage import LocalStorage, load_approved_scenarios
@@ -202,6 +203,32 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     storage = LocalStorage(tmp_path)
     assert storage.load_active_baseline().version_id == "v2"
     assert storage.load_version("v1").version_id == "v1"
+
+    import agenteval.storage.local_storage as storage_module
+
+    original_write = storage_module.atomic_write_text
+
+    def fail_scenario_write(path: Path, content: str, *, overwrite: bool = True) -> None:
+        if path.name == "scenarios.json":
+            raise StorageError("scenario persistence failed")
+        original_write(path, content, overwrite=overwrite)
+
+    monkeypatch.setattr(storage_module, "atomic_write_text", fail_scenario_write)
+    call_idx = 0
+    http_client_v3 = httpx.Client(transport=httpx.MockTransport(handler))
+    llm_client_v3 = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client_v3)
+    monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_, **__: llm_client_v3)
+    res_write_fail = CliRunner().invoke(app, ["init", "--config", str(cfg_file)], input=update_input)
+    http_client_v3.close()
+    assert res_write_fail.exit_code == 1
+    assert "scenario persistence failed" in res_write_fail.output
+    assert "Saved approved baseline" not in res_write_fail.output
+    assert storage.load_active_baseline().version_id == "v2"
+    assert storage.load_manifest().versions == ["v1", "v2"]
+    with pytest.raises(StorageError, match="not registered"):
+        storage.load_version("v3")
+
+    monkeypatch.setattr(storage_module, "atomic_write_text", original_write)
 
     # Failed update (provider error) preserves v2 as active baseline
     def fail_handler(_: httpx.Request) -> httpx.Response:

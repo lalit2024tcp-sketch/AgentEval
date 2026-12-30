@@ -208,8 +208,10 @@ class LocalStorage:
         config: AgentEvalConfig,
         specification: WorkflowSpecification,
         formalization: Sequence[FormalizationResult],
+        *,
+        approved_scenarios: Sequence[Scenario] | None = None,
     ) -> ApprovedBaseline:
-        """Persist a new immutable approved baseline and update manifest.json last."""
+        """Persist an approved baseline, optionally with scenarios, before updating the manifest."""
         try:
             validated_config = AgentEvalConfig.model_validate(config.model_dump())
             validated_spec = validate_specification(specification)
@@ -240,6 +242,24 @@ class LocalStorage:
             raise StorageError(f"Version directory already exists: {version_dir}")
 
         versioned_spec = validated_spec.model_copy(deep=True, update={"version": version_id})
+        versioned_scenarios: list[Scenario] | None = None
+        if approved_scenarios is not None:
+            versioned_scenarios = [
+                scenario.model_copy(update={"specification_version": version_id})
+                for scenario in approved_scenarios
+            ]
+            if not versioned_scenarios:
+                raise StorageError("Cannot persist an empty scenario list.")
+            if any(not scenario.approved for scenario in versioned_scenarios):
+                raise StorageError("Cannot persist unapproved scenarios.")
+            summary = validate_scenario_coverage(
+                versioned_scenarios, versioned_spec, validated_formalization
+            )
+            if summary.invalid_scenarios > 0:
+                raise StorageError(
+                    "Cannot persist invalid scenarios: "
+                    f"{[result.scenario_id for result in summary.results if not result.is_valid]!r}"
+                )
 
         try:
             version_dir.mkdir(parents=True, exist_ok=False)
@@ -256,6 +276,11 @@ class LocalStorage:
                 "utf-8"
             ),
         )
+        if versioned_scenarios is not None:
+            atomic_write_text(
+                version_dir / "scenarios.json",
+                _SCENARIO_LIST_ADAPTER.dump_json(versioned_scenarios, indent=2).decode("utf-8"),
+            )
 
         updated_manifest = StorageManifest(
             schema_version=1,

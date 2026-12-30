@@ -30,7 +30,6 @@ from agenteval.integrations.langgraph.workflow_loader import load_workflow
 from agenteval.storage.local_storage import (
     ApprovedBaseline,
     LocalStorage,
-    save_approved_scenarios,
 )
 
 
@@ -347,15 +346,15 @@ def run_init(
         candidates, approved_spec, approved_results
     )
 
-    baseline = storage.save_approved_baseline(config, approved_spec, approved_results)
-    versioned_scenarios = [
-        scenario.model_copy(update={"specification_version": baseline.version_id})
-        for scenario in approved_scenarios
-    ]
-    save_approved_scenarios(storage, baseline.version_id, versioned_scenarios)
+    baseline = storage.save_approved_baseline(
+        config,
+        approved_spec,
+        approved_results,
+        approved_scenarios=approved_scenarios,
+    )
     typer.echo(
         f"Saved approved baseline {baseline.version_id} and "
-        f"{len(versioned_scenarios)} approved scenario(s)."
+        f"{len(approved_scenarios)} approved scenario(s)."
     )
     return baseline
 
@@ -566,7 +565,14 @@ def review_and_approve_scenarios(
             if summary.invalid_scenarios > 0:
                 typer.echo("Approval blocked: invalid scenarios must be fixed before approval.")
                 continue
-            if typer.confirm("Approve all validated scenarios?", default=False):
+            if not summary.has_full_coverage:
+                typer.echo("Partial coverage is allowed; uncovered requirements will remain untested.")
+            prompt = (
+                "Approve valid scenarios with incomplete coverage?"
+                if not summary.has_full_coverage
+                else "Approve all validated scenarios?"
+            )
+            if typer.confirm(prompt, default=False):
                 approved = [sc.model_copy(update={"approved": True}) for sc in current]
                 final_summary = validate_scenario_coverage(approved, specification, formalization)
                 if final_summary.invalid_scenarios > 0:

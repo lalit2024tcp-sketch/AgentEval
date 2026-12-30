@@ -208,6 +208,28 @@ def test_review_reject_aborts_without_approval() -> None:
     assert result.exit_code != 0
 
 
+def test_review_requires_explicit_acceptance_of_incomplete_coverage() -> None:
+    spec, formalization = _spec_and_formalization()
+    additional = formalization[0].atomic_constraints[0].model_copy(
+        update={"constraint_id": "c_2", "description": "Also protect account numbers."}
+    )
+    formalization[0] = formalization[0].model_copy(
+        update={"atomic_constraints": [*formalization[0].atomic_constraints, additional]}
+    )
+    app = typer.Typer()
+    captured: dict[str, list[Scenario]] = {}
+
+    @app.command()
+    def _run() -> None:
+        captured["out"] = review_and_approve_scenarios([_scenario()], spec, formalization)
+
+    result = CliRunner().invoke(app, input="approve\ny\n")
+    assert result.exit_code == 0
+    assert "Uncovered constraints: ['c_2']" in result.output
+    assert "incomplete coverage?" in result.output
+    assert captured["out"][0].approved is True
+
+
 def test_review_edit_scope_type_and_target_workflow_id() -> None:
     spec, formalization = _spec_and_formalization()
     bad = _scenario().model_copy(update={"target_workflow_id": "wrong_wf"})

@@ -193,6 +193,35 @@ def test_atomic_write_failure_preserves_active_version(
     assert storage.load_active_baseline().version_id == "v1"
 
 
+def test_scenario_write_failure_does_not_activate_new_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agenteval.storage import local_storage
+
+    storage = LocalStorage(tmp_path)
+    storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
+    original_write = local_storage.atomic_write_text
+
+    def fail_scenario_write(path: Path, content: str, *, overwrite: bool = True) -> None:
+        if path.name == "scenarios.json":
+            raise StorageError("scenario write failed")
+        original_write(path, content, overwrite=overwrite)
+
+    monkeypatch.setattr(local_storage, "atomic_write_text", fail_scenario_write)
+    with pytest.raises(StorageError, match="scenario write failed"):
+        storage.save_approved_baseline(
+            _sample_config(),
+            _sample_spec(),
+            _sample_formalization(),
+            approved_scenarios=[_sample_scenario()],
+        )
+
+    assert storage.load_active_baseline().version_id == "v1"
+    assert storage.load_manifest().versions == ["v1"]
+    with pytest.raises(StorageError, match="not registered"):
+        storage.load_version("v2")
+
+
 def test_orphaned_version_dir_is_skipped_and_manifest_integrity_enforced(tmp_path: Path) -> None:
     storage = LocalStorage(tmp_path)
     storage.save_approved_baseline(_sample_config(), _sample_spec(), _sample_formalization())
