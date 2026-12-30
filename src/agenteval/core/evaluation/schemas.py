@@ -291,6 +291,22 @@ class EvaluationReport(_StrictEvaluationModel):
                 raise ValueError("Boundary failed_scenarios does not match referenced scenario_results.")
             if sum(1 for r in ref_results if r.status == EvaluationStatus.INCONCLUSIVE) != b_res.inconclusive_scenarios:
                 raise ValueError("Boundary inconclusive_scenarios does not match referenced scenario_results.")
+            ref_identities = {
+                (r.evaluation_id, r.scenario_id, r.execution_id, r.repetition_number)
+                for r in ref_results
+            }
+            for det in b_res.constraint_results:
+                if (det.evaluation_id, det.scenario_id, det.execution_id, det.repetition_number) not in ref_identities:
+                    raise ValueError(
+                        f"Boundary '{b_res.boundary_id}' constraint_result '{det.result_id}' "
+                        "does not match any referenced scenario_result."
+                    )
+            for jdg in b_res.rubric_results:
+                if (jdg.evaluation_id, jdg.scenario_id, jdg.execution_id, jdg.repetition_number) not in ref_identities:
+                    raise ValueError(
+                        f"Boundary '{b_res.boundary_id}' rubric_result '{jdg.result_id}' "
+                        "does not match any referenced scenario_result."
+                    )
         return self
 
 
@@ -303,12 +319,21 @@ def validate_evaluation_references(
     known_constraint_ids: Collection[str] | None = None,
     known_rubric_ids: Collection[str] | None = None,
     known_evidence_ids: Collection[str] | None = None,
+    known_scenario_result_ids: Collection[str] | None = None,
 ) -> None:
     """Validate ScenarioEvaluationResult or BoundaryEvaluationResult references against authoritative ID sets."""
     if known_evaluation_ids is not None and result.evaluation_id not in known_evaluation_ids:
         raise ValueError(f"Unresolved evaluation_id '{result.evaluation_id}'.")
     if isinstance(result, BoundaryEvaluationResult):
+        if known_scenario_result_ids is not None:
+            missing_sr = set(result.scenario_result_ids) - set(known_scenario_result_ids)
+            if missing_sr:
+                raise ValueError(f"Unresolved scenario_result_ids: {sorted(missing_sr)}.")
         for det in result.constraint_results:
+            if known_scenario_ids is not None and det.scenario_id not in known_scenario_ids:
+                raise ValueError(f"Unresolved boundary deterministic scenario_id '{det.scenario_id}'.")
+            if known_execution_ids is not None and det.execution_id not in known_execution_ids:
+                raise ValueError(f"Unresolved boundary deterministic execution_id '{det.execution_id}'.")
             if known_constraint_ids is not None and det.constraint_id not in known_constraint_ids:
                 raise ValueError(f"Unresolved constraint_id '{det.constraint_id}'.")
             if known_evidence_ids is not None:
@@ -316,6 +341,10 @@ def validate_evaluation_references(
                 if missing_ev:
                     raise ValueError(f"Unresolved boundary deterministic evidence_ids: {sorted(missing_ev)}.")
         for jdg in result.rubric_results:
+            if known_scenario_ids is not None and jdg.scenario_id not in known_scenario_ids:
+                raise ValueError(f"Unresolved boundary judge scenario_id '{jdg.scenario_id}'.")
+            if known_execution_ids is not None and jdg.execution_id not in known_execution_ids:
+                raise ValueError(f"Unresolved boundary judge execution_id '{jdg.execution_id}'.")
             if known_rubric_ids is not None and jdg.rubric_id not in known_rubric_ids:
                 raise ValueError(f"Unresolved rubric_id '{jdg.rubric_id}'.")
             if known_evidence_ids is not None:

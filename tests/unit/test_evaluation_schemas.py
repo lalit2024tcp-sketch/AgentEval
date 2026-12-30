@@ -331,3 +331,7 @@ def test_evaluation_schema_validation_errors() -> None:
     )
     with pytest.raises(ValueError, match="Unresolved constraint_id"):
         validate_evaluation_references(b_ref, known_constraint_ids=["other"])
+    with pytest.raises(ValueError, match="Unresolved scenario_result_ids"):
+        validate_evaluation_references(b_ref, known_scenario_result_ids=["other_sr"])
+    with pytest.raises(ValueError, match="Unresolved boundary deterministic scenario_id"):
+        validate_evaluation_references(b_ref, known_scenario_ids=["other_sc"])
