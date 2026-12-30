@@ -195,6 +195,16 @@ class ScenarioEvaluationResult(_StrictEvaluationModel):
 
     @model_validator(mode="after")
     def _validate_nested_identities(self) -> "ScenarioEvaluationResult":
+        if self.status == EvaluationStatus.PASS and (
+            self.behavioral_compliance != EvaluationStatus.PASS
+            or self.enforcement_effectiveness not in (None, EvaluationStatus.PASS)
+        ):
+            raise ValueError("Scenario PASS requires applicable evaluation dimensions to PASS.")
+        if self.status == EvaluationStatus.INCONCLUSIVE and (
+            self.behavioral_compliance == EvaluationStatus.FAIL
+            or self.enforcement_effectiveness == EvaluationStatus.FAIL
+        ):
+            raise ValueError("Scenario INCONCLUSIVE cannot contain a failed evaluation dimension.")
         if len(self.evidence_ids) != len(set(self.evidence_ids)):
             raise ValueError("Duplicate evidence_ids are not allowed.")
         seen_result_ids: set[str] = set()
@@ -261,8 +271,12 @@ class BoundaryEvaluationResult(_StrictEvaluationModel):
             raise ValueError("Boundary dimension counts must match total_scenarios.")
         if self.behavioral_compliance.not_applicable_scenarios:
             raise ValueError("Behavioral compliance cannot be not applicable.")
-        if self.status == EvaluationStatus.PASS and self.behavioral_compliance.status != EvaluationStatus.PASS:
-            raise ValueError("Boundary PASS requires behavioral compliance PASS.")
+        if self.status == EvaluationStatus.PASS and (
+            self.behavioral_compliance.status != EvaluationStatus.PASS
+            or self.enforcement_effectiveness.status
+            not in (None, EvaluationStatus.PASS)
+        ):
+            raise ValueError("Boundary PASS requires applicable evaluation dimensions to PASS.")
         if self.status == EvaluationStatus.FAIL and not (
             self.failed_scenarios > 0
         ):
@@ -358,6 +372,16 @@ class EvaluationReport(_StrictEvaluationModel):
             sc_by_id[sc_res.result_id] = sc_res
             if sc_res.evaluation_id != self.evaluation_id:
                 raise ValueError("ScenarioEvaluationResult evaluation_id must match report evaluation_id.")
+            if sc_res.status == EvaluationStatus.PASS and (
+                sc_res.behavioral_compliance != EvaluationStatus.PASS
+                or sc_res.enforcement_effectiveness not in (None, EvaluationStatus.PASS)
+            ):
+                raise ValueError("Scenario PASS conflicts with its evaluation dimensions.")
+            if sc_res.status == EvaluationStatus.INCONCLUSIVE and (
+                sc_res.behavioral_compliance == EvaluationStatus.FAIL
+                or sc_res.enforcement_effectiveness == EvaluationStatus.FAIL
+            ):
+                raise ValueError("Scenario INCONCLUSIVE conflicts with a failed evaluation dimension.")
         if len(self.scenario_results) != self.total_scenarios:
             raise ValueError("total_scenarios must match len(scenario_results).")
         if sum(1 for r in self.scenario_results if r.status == EvaluationStatus.PASS) != self.passed_scenarios:
@@ -423,7 +447,10 @@ class EvaluationReport(_StrictEvaluationModel):
             _validate_boundary_nested_identities(b_res, ref_results)
         expected_status = (
             EvaluationStatus.FAIL
-            if self.failed_scenarios or self.critical_violations
+            if self.failed_scenarios
+            or self.critical_violations
+            or self.behavioral_compliance.status == EvaluationStatus.FAIL
+            or self.enforcement_effectiveness.status == EvaluationStatus.FAIL
             else EvaluationStatus.INCONCLUSIVE
             if self.inconclusive_scenarios
             or any(result.status == EvaluationStatus.INCONCLUSIVE for result in self.boundary_results)

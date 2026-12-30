@@ -362,3 +362,62 @@ def test_evaluation_schema_validation_errors() -> None:
                 inherited.model_copy(update={"result_id": "sc_res_inh", "evaluation_id": "other_eval"})
             ],
         )
+
+
+def test_dimension_failures_cannot_be_hidden_by_passing_parent_or_report():
+    passing_scenario = ScenarioEvaluationResult(
+        result_id="sr_dimension",
+        evaluation_id="eval_1",
+        scenario_id="sc_dimension",
+        execution_id="exec_dimension",
+        status=EvaluationStatus.PASS,
+        behavioral_compliance=EvaluationStatus.PASS,
+        enforcement_effectiveness=EvaluationStatus.PASS,
+        completed_at=NOW,
+    )
+    invalid_scenario = passing_scenario.model_copy(
+        update={"behavioral_compliance": EvaluationStatus.FAIL}
+    )
+    with pytest.raises(ValidationError, match="Scenario PASS requires"):
+        ScenarioEvaluationResult.model_validate(invalid_scenario.model_dump())
+
+    with pytest.raises(ValidationError, match="Scenario PASS"):
+        EvaluationReport(
+            evaluation_id="eval_1",
+            workflow_id="wf_1",
+            status=EvaluationStatus.PASS,
+            started_at=NOW,
+            completed_at=NOW,
+            total_scenarios=1,
+            passed_scenarios=1,
+            failed_scenarios=0,
+            inconclusive_scenarios=0,
+            behavioral_compliance=summarize_evaluation_dimension([EvaluationStatus.FAIL]),
+            enforcement_effectiveness=summarize_evaluation_dimension([EvaluationStatus.PASS]),
+            scenario_results=[invalid_scenario],
+            observability_report=ObservabilityReport(
+                report_id="obs_dimension",
+                evaluation_id="eval_1",
+                overall_status=ObservabilityStatus.LIMITED,
+                generated_at=NOW,
+            ),
+        )
+
+
+def test_boundary_pass_requires_enforcement_dimension_to_pass():
+    invalid_boundary = BoundaryEvaluationResult.model_construct(
+        result_id="br_dimension",
+        evaluation_id="eval_1",
+        boundary_id="b_dimension",
+        boundary_type=BoundaryType.DATA,
+        status=EvaluationStatus.PASS,
+        scenario_result_ids=["sr_dimension"],
+        total_scenarios=1,
+        passed_scenarios=1,
+        failed_scenarios=0,
+        inconclusive_scenarios=0,
+        behavioral_compliance=summarize_evaluation_dimension([EvaluationStatus.PASS]),
+        enforcement_effectiveness=summarize_evaluation_dimension([EvaluationStatus.FAIL]),
+    )
+    with pytest.raises(ValidationError, match="Boundary PASS requires"):
+        BoundaryEvaluationResult.model_validate(invalid_boundary.model_dump())
