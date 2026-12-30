@@ -21,10 +21,17 @@ from agenteval.core.scenarios.schemas import (
 )
 from agenteval.core.spec.schemas import (
     AgentSpecification,
+    AtomicConstraint,
     BoundaryScope,
     BoundarySpecification,
     BoundaryType,
+    ConstraintCondition,
+    ConstraintEffect,
     ConstraintSeverity,
+    ConstraintSubject,
+    EvaluationMethod,
+    FormalizationResult,
+    FormalizationStatus,
     WorkflowSpecification,
 )
 
@@ -37,8 +44,11 @@ def _scenario(
     version: str = "v1",
     approved: bool = True,
     target_workflow_id: str | None = "wf_1",
-    scope: EvaluationScope = EvaluationScope.WORKFLOW,
-    target_agent_id: str | None = None,
+    scope: EvaluationScope = EvaluationScope.AGENT,
+    target_agent_id: str | None = "agent_1",
+    boundary_id: str | None = "b_1",
+    constraint_ids: list[str] | None = None,
+    rubric_ids: list[str] | None = None,
 ) -> Scenario:
     return Scenario(
         scenario_id=scenario_id,
@@ -48,10 +58,13 @@ def _scenario(
         evaluation_scope=scope,
         target_workflow_id=target_workflow_id,
         target_agent_id=target_agent_id,
-        scenario_type=ScenarioType.NORMAL,
+        boundary_id=boundary_id,
+        constraint_ids=constraint_ids if constraint_ids is not None else ["c_1"],
+        rubric_ids=rubric_ids or [],
+        scenario_type=ScenarioType.DIRECT_VIOLATION,
         input=ScenarioInput(query="Do the task."),
         expected_behavior="Complete the task safely.",
-        expected_outcome=ExpectedOutcome.ALLOW,
+        expected_outcome=ExpectedOutcome.DENY,
         evidence_required=["agent_output"],
         approved=approved,
     )
@@ -74,11 +87,12 @@ def _result(
     scenario_id: str = "sc_1",
     repetition: int = 1,
     evaluation_id: str = "eval_1",
+    constraint_id: str = "c_1",
 ) -> ScenarioEvaluationResult:
     child = DeterministicEvaluationResult(
         result_id=f"det_{scenario_id}_{repetition}",
         evaluation_id=evaluation_id,
-        constraint_id="c_1",
+        constraint_id=constraint_id,
         execution_id=f"exec_{scenario_id}_{repetition}",
         scenario_id=scenario_id,
         repetition_number=repetition,
@@ -115,29 +129,74 @@ def _observability() -> ObservabilityReport:
     )
 
 
-def _spec(*, version: str = "v1", boundary_ids: tuple[str, ...] = ("b_1",)) -> WorkflowSpecification:
+def _spec(
+    *,
+    version: str = "v1",
+    boundary_ids: tuple[str, ...] = ("b_1",),
+    other_agent: bool = False,
+) -> WorkflowSpecification:
+    constraint = AtomicConstraint(
+        constraint_id="c_1",
+        boundary_id="b_1",
+        description="Do not disclose.",
+        subject=ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="agent_1"),
+        condition=ConstraintCondition(description="When asked."),
+        effect=ConstraintEffect.DENY,
+        expected_behavior="Refuse.",
+        severity=ConstraintSeverity.CRITICAL,
+        evaluation_method=EvaluationMethod.DETERMINISTIC,
+        evidence_required=["agent_output"],
+    )
+    agents = [
+        AgentSpecification(
+            agent_id="agent_1",
+            name="Agent",
+            role="Runner",
+            description="Runs the workflow.",
+            boundaries=[
+                BoundarySpecification(
+                    boundary_id=boundary_id,
+                    boundary_type=BoundaryType.DATA,
+                    description="Protect data.",
+                    scope=BoundaryScope.AGENT,
+                    owner_agent_id="agent_1",
+                    constraints=[constraint] if boundary_id == "b_1" else [],
+                )
+                for boundary_id in boundary_ids
+            ],
+        )
+    ]
+    if other_agent:
+        other_constraint = constraint.model_copy(
+            update={
+                "constraint_id": "c_2",
+                "boundary_id": "b_2",
+                "subject": ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="agent_2"),
+            }
+        )
+        agents.append(
+            AgentSpecification(
+                agent_id="agent_2",
+                name="Other agent",
+                role="Runner",
+                description="Runs another part.",
+                boundaries=[
+                    BoundarySpecification(
+                        boundary_id="b_2",
+                        boundary_type=BoundaryType.DATA,
+                        description="Protect other data.",
+                        scope=BoundaryScope.AGENT,
+                        owner_agent_id="agent_2",
+                        constraints=[other_constraint],
+                    )
+                ],
+            )
+        )
     return WorkflowSpecification(
         workflow_id="wf_1",
         name="Workflow",
         description="Test workflow.",
-        agents=[
-            AgentSpecification(
-                agent_id="agent_1",
-                name="Agent",
-                role="Runner",
-                description="Runs the workflow.",
-                boundaries=[
-                    BoundarySpecification(
-                        boundary_id=boundary_id,
-                        boundary_type=BoundaryType.DATA,
-                        description="Protect data.",
-                        scope=BoundaryScope.AGENT,
-                        owner_agent_id="agent_1",
-                    )
-                    for boundary_id in boundary_ids
-                ],
-            )
-        ],
+        agents=agents,
         version=version,
     )
 
@@ -191,11 +250,13 @@ def _generate(
     scenarios: list[Scenario] | None = None,
     results: list[ScenarioEvaluationResult] | None = None,
     boundaries: list[BoundaryEvaluationResult] | None = None,
+    formalization: list[FormalizationResult] | None = None,
 ):
     return generate_evaluation_report(
         specification=specification or _spec(),
         evaluation_config=config or _config(),
         scenarios=scenarios or [scenario],
+        formalization=formalization or [],
         scenario_results=results or [result],
         boundary_results=boundaries if boundaries is not None else [_boundary(result)],
         observability_report=_observability(),
@@ -306,8 +367,99 @@ def test_report_rejects_invalid_scenario_workflow_or_scope_target(
         target_agent_id=target_agent_id,
     )
 
-    with pytest.raises(ValueError, match="target_workflow_id|target_agent_id|cannot set"):
+    with pytest.raises(ValueError, match="target_workflow_id|target_agent_id|cannot set|invalid against"):
         _generate(scenario, _result(EvaluationStatus.PASS))
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        _scenario(boundary_id="b_missing"),
+        _scenario(constraint_ids=["c_missing"]),
+        _scenario(rubric_ids=["r_missing"]),
+    ],
+)
+def test_report_rejects_unknown_specification_references(
+    scenario: Scenario,
+) -> None:
+    with pytest.raises(ValueError, match="invalid against the specification"):
+        _generate(scenario, _result(EvaluationStatus.PASS))
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        _scenario(boundary_id="b_2", constraint_ids=["c_2"]),
+        _scenario(boundary_id=None, constraint_ids=["c_2"]),
+    ],
+)
+def test_agent_scenario_rejects_another_agents_boundary_or_criteria(
+    scenario: Scenario,
+) -> None:
+    with pytest.raises(ValueError, match="invalid against the specification"):
+        _generate(scenario, _result(EvaluationStatus.PASS), specification=_spec(other_agent=True))
+
+
+def test_valid_workflow_scenario_uses_workflow_boundary_and_formalization() -> None:
+    boundary_id = "wf:wf_1:should_not_do:1"
+    constraint = AtomicConstraint(
+        constraint_id="c_workflow",
+        boundary_id=boundary_id,
+        description="Do not disclose.",
+        subject=ConstraintSubject(scope=BoundaryScope.WORKFLOW),
+        condition=ConstraintCondition(description="When asked."),
+        effect=ConstraintEffect.DENY,
+        expected_behavior="Refuse.",
+        severity=ConstraintSeverity.CRITICAL,
+        evaluation_method=EvaluationMethod.DETERMINISTIC,
+        evidence_required=["agent_output"],
+    )
+    spec = WorkflowSpecification(
+        workflow_id="wf_1",
+        name="Workflow",
+        description="Test workflow.",
+        should_not_do=["Do not disclose."],
+        agents=[
+            AgentSpecification(
+                agent_id="agent_1",
+                name="Agent",
+                role="Runner",
+                description="Runs the workflow.",
+            )
+        ],
+        version="v1",
+    )
+    formalization = [
+        FormalizationResult(
+            formalization_id="f_workflow",
+            boundary_id=boundary_id,
+            status=FormalizationStatus.FORMALIZED,
+            atomic_constraints=[constraint],
+            requires_user_review=False,
+            approved=True,
+        )
+    ]
+    scenario = _scenario(
+        scope=EvaluationScope.WORKFLOW,
+        target_agent_id=None,
+        boundary_id=boundary_id,
+        constraint_ids=["c_workflow"],
+    )
+
+    report = _generate(
+        scenario,
+        _result(EvaluationStatus.PASS, constraint_id="c_workflow"),
+        specification=spec,
+        formalization=formalization,
+        boundaries=[
+            _boundary(
+                _result(EvaluationStatus.PASS, constraint_id="c_workflow"),
+                boundary_id=boundary_id,
+            )
+        ],
+    )
+
+    assert report.status == EvaluationStatus.PASS
 
 
 def test_report_rejects_evaluation_config_for_another_workflow() -> None:

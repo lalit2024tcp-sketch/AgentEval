@@ -12,8 +12,9 @@ from agenteval.core.evaluation.schemas import (
 )
 from agenteval.core.observability.schemas import ObservabilityReport
 from agenteval.core.runner.schemas import EvaluationConfig
-from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
-from agenteval.core.spec.schemas import WorkflowSpecification
+from agenteval.core.scenarios.schemas import Scenario
+from agenteval.core.scenarios.validator import validate_scenario
+from agenteval.core.spec.schemas import FormalizationResult, WorkflowSpecification
 
 
 def generate_evaluation_report(
@@ -21,6 +22,7 @@ def generate_evaluation_report(
     specification: WorkflowSpecification,
     evaluation_config: EvaluationConfig,
     scenarios: Sequence[Scenario],
+    formalization: Sequence[FormalizationResult] = (),
     scenario_results: Sequence[ScenarioEvaluationResult],
     boundary_results: Sequence[BoundaryEvaluationResult],
     observability_report: ObservabilityReport,
@@ -40,21 +42,17 @@ def generate_evaluation_report(
         raise ValueError("Every scenario must match the report specification_version.")
     if any(not scenario.approved for scenario in scenarios):
         raise ValueError("Only approved scenarios can be included in a final report.")
-    agent_ids = {agent.agent_id for agent in specification.agents}
     for scenario in scenarios:
         if scenario.target_workflow_id != specification.workflow_id:
             raise ValueError(
                 f"Scenario {scenario.scenario_id!r} target_workflow_id must match "
                 f"specification workflow_id {specification.workflow_id!r}."
             )
-        if scenario.evaluation_scope == EvaluationScope.AGENT:
-            if scenario.target_agent_id not in agent_ids:
-                raise ValueError(
-                    f"Scenario {scenario.scenario_id!r} has an unknown or missing target_agent_id."
-                )
-        elif scenario.target_agent_id is not None:
+        validation = validate_scenario(scenario, specification, formalization)
+        if not validation.is_valid:
             raise ValueError(
-                f"Workflow scenario {scenario.scenario_id!r} cannot set target_agent_id."
+                f"Scenario {scenario.scenario_id!r} is invalid against the specification: "
+                f"{validation.errors}"
             )
     if evaluation_config.workflow_id != specification.workflow_id:
         raise ValueError("EvaluationConfig.workflow_id does not match the specification workflow_id.")
