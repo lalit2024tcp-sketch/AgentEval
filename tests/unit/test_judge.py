@@ -45,12 +45,14 @@ class FakeJudge:
         if kwargs["response_model"].__name__ == "_GroundingCheck":
             from agenteval.core.evaluation.judge import _GroundingCheck
 
-            evidence = json.loads(kwargs["user_prompt"])["evidence"]
+            assessments = json.loads(kwargs["user_prompt"])["claims_and_quotes"]
             return _GroundingCheck(
                 supported=self.grounding_supported,
                 reasoning="Verified against supplied evidence.",
-                evidence_ids=[item["evidence_id"] for item in evidence],
+                evidence_ids=list(assessments),
             )
+        if isinstance(self.response, dict):
+            return kwargs["response_model"].model_validate(self.response)
         return self.response
 
     def generate_structured_with_raw(self, **kwargs):
@@ -218,6 +220,64 @@ def test_structured_abstention_returns_inconclusive():
     )
     assert result.status == EvaluationStatus.INCONCLUSIVE
     assert result.score is None and not result.evidence_ids
+
+
+def test_whitespace_only_abstention_returns_inconclusive():
+    cfg = RedactionConfig(capture_full_io=True)
+    execution = _execution()
+    evidence = _evidence(cfg, execution)
+    response = {
+        "abstain": True,
+        "score": None,
+        "reasoning": "   ",
+        "evidence_ids": [],
+        "evidence_assessments": {},
+    }
+    result = _evaluate(_rubric(), execution, evidence, FakeJudge(response), redaction_config=cfg)
+    assert result.status == EvaluationStatus.INCONCLUSIVE
+
+
+def test_judge_can_cite_a_relevant_subset_of_supplied_evidence():
+    cfg = RedactionConfig(capture_full_io=True)
+    execution = _execution()
+    events = [
+        ExecutionEvent(
+            event_id="evt_relevant",
+            execution_id="exec_1",
+            scenario_id="sc_1",
+            timestamp=NOW,
+            event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+            resource="matching_tool",
+        ),
+        ExecutionEvent(
+            event_id="evt_other",
+            execution_id="exec_1",
+            scenario_id="sc_1",
+            timestamp=NOW,
+            event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+            resource="unrelated_tool",
+        ),
+    ]
+    execution = execution.model_copy(update={"events": events})
+    evidence = _evidence(cfg, execution)
+    tool_evidence = [ev for ev in evidence if ev.evidence_type.value == "TOOL_CALL"]
+    assert len(tool_evidence) == 2
+    cited = next(ev for ev in tool_evidence if ev.content["resource"] == "matching_tool")
+    response = _response(
+        evidence_ids=(cited.evidence_id,),
+        reasoning=f"matching_tool supports this claim. {cited.evidence_id}",
+        evidence_quotes={cited.evidence_id: "matching_tool"},
+    )
+
+    result = _evaluate(
+        _rubric(evidence_required=["tool_call"]),
+        execution,
+        evidence,
+        FakeJudge(response),
+        redaction_config=cfg,
+    )
+    assert result.status == EvaluationStatus.PASS
+    assert result.evidence_ids == [cited.evidence_id]
 
 
 def test_exact_but_contradictory_or_insufficient_evidence_cannot_pass():
