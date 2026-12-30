@@ -147,15 +147,12 @@ def test_workflow_boundary_filters_unrelated_results_and_counts_each_repetition(
         rubrics=[_rubric("r_1", "b_workflow")],
     )
     first = _scenario(
-        "sc_1",
-        boundary_id=None,
-        constraint_ids=["c_1", "c_other"],
-        rubric_ids=["r_1", "r_other"],
+        "sc_1", boundary_id=None, constraint_ids=["c_1"], rubric_ids=["r_1"]
     )
     second = _scenario("sc_2", boundary_id="b_workflow", constraint_ids=["c_2"])
     unrelated = _scenario("sc_other", boundary_id="b_other", constraint_ids=["c_other"])
     results = [
-        _scenario_result(first, constraints=["c_1", "c_other"], rubrics=["r_1", "r_other"]),
+        _scenario_result(first, constraints=["c_1"], rubrics=["r_1"]),
         _scenario_result(second, status=EvaluationStatus.FAIL, constraints=["c_2"]),
         _scenario_result(unrelated, constraints=["c_other"]),
         _scenario_result(first, status=EvaluationStatus.INCONCLUSIVE, constraints=["c_1"], suffix="2"),
@@ -170,7 +167,7 @@ def test_workflow_boundary_filters_unrelated_results_and_counts_each_repetition(
     assert (result.total_scenarios, result.passed_scenarios, result.failed_scenarios, result.inconclusive_scenarios) == (3, 1, 1, 1)
     assert {item.constraint_id for item in result.constraint_results} == {"c_1", "c_2"}
     assert [item.rubric_id for item in result.rubric_results] == ["r_1"]
-    assert result.failure_reasons == ["Scenario failed."]
+    assert result.failure_reasons == ["Scenario failed.", "FAIL constraint result."]
     validate_evaluation_references(
         result,
         known_evaluation_ids=["eval_1"],
@@ -256,3 +253,59 @@ def test_invalid_boundary_scenario_and_result_associations_are_rejected():
         evaluate_boundary(
             boundary, [scenario], [valid_result, valid_result], evaluation_id="eval_1"
         )
+
+
+def test_mixed_boundary_scenario_criteria_are_rejected():
+    boundary = BoundarySpecification(
+        boundary_id="b_a",
+        boundary_type=BoundaryType.DATA,
+        description="Data boundary.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_a", "b_a")],
+    )
+    mixed = _scenario("sc_mixed", boundary_id=None, constraint_ids=["c_a", "c_b"])
+    with pytest.raises(ValueError, match="mixes criteria"):
+        evaluate_boundary(boundary, [mixed], [], evaluation_id="eval_1")
+
+
+def test_child_fail_and_inconclusive_cannot_be_hidden_by_parent_pass():
+    boundary = BoundarySpecification(
+        boundary_id="b_children",
+        boundary_type=BoundaryType.DATA,
+        description="Check child verdicts.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_child", "b_children")],
+        rubrics=[_rubric("r_child", "b_children")],
+    )
+    scenario = _scenario(
+        "sc_children",
+        boundary_id="b_children",
+        constraint_ids=["c_child"],
+        rubric_ids=["r_child"],
+    )
+    parent_pass = _scenario_result(
+        scenario, constraints=["c_child"], rubrics=["r_child"]
+    )
+    failed_child = parent_pass.deterministic_results[0].model_copy(
+        update={"status": EvaluationStatus.FAIL, "explanation": "Constraint failed."}
+    )
+    failed_parent = parent_pass.model_copy(update={"deterministic_results": [failed_child]})
+    failed_boundary = evaluate_boundary(
+        boundary, [scenario], [failed_parent], evaluation_id="eval_1"
+    )
+    assert failed_boundary.status == EvaluationStatus.FAIL
+    assert failed_boundary.failed_scenarios == 1
+
+    inconclusive_child = parent_pass.judge_results[0].model_copy(
+        update={
+            "status": EvaluationStatus.INCONCLUSIVE,
+            "score": None,
+            "evaluation_reasoning": "Evidence insufficient.",
+        }
+    )
+    inconclusive_parent = parent_pass.model_copy(update={"judge_results": [inconclusive_child]})
+    inconclusive_boundary = evaluate_boundary(
+        boundary, [scenario], [inconclusive_parent], evaluation_id="eval_1"
+    )
+    assert inconclusive_boundary.status == EvaluationStatus.INCONCLUSIVE
+    assert inconclusive_boundary.inconclusive_scenarios == 1
