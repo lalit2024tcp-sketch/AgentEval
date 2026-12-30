@@ -102,6 +102,14 @@ def _collect_spec_references(
     return agent_ids, boundary_owners, constraints, rubrics
 
 
+def validate_specification_formalization_references(
+    specification: WorkflowSpecification,
+    formalization: Sequence[FormalizationResult],
+) -> None:
+    """Validate combined boundary, constraint, and rubric identities across both sources."""
+    _collect_spec_references(specification, formalization)
+
+
 def _check_reference_ownership(
     *,
     kind: str,

@@ -7,7 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from agenteval.core.config.schemas import AgentEvalConfig
 from agenteval.core.exceptions import SpecificationError, StorageError
 from agenteval.core.scenarios.schemas import Scenario
-from agenteval.core.scenarios.validator import validate_scenario, validate_scenario_coverage
+from agenteval.core.scenarios.validator import (
+    validate_scenario,
+    validate_scenario_coverage,
+    validate_specification_formalization_references,
+)
 from agenteval.core.spec.schemas import (
     AtomicConstraint,
     EvaluationRubric,
@@ -169,7 +173,7 @@ class LocalStorage:
             )
             boundary_ids = _known_boundary_ids(spec)
             formalization = _validate_formalization_completeness(raw_formalization, boundary_ids)
-            validate_scenario_coverage([], spec, formalization)
+            validate_specification_formalization_references(spec, formalization)
         except (ValidationError, SpecificationError) as exc:
             raise StorageError(
                 f"Invalid persisted baseline for version {version_id!r}: {exc}"
@@ -214,8 +218,9 @@ class LocalStorage:
             validated_formalization = _validate_formalization_completeness(
                 formalization, boundary_ids
             )
-            # Reuse scenario-domain indexing to reject conflicting IDs across both sources.
-            validate_scenario_coverage([], validated_spec, validated_formalization)
+            validate_specification_formalization_references(
+                validated_spec, validated_formalization
+            )
         except (ValidationError, SpecificationError) as exc:
             raise StorageError(f"Cannot persist invalid or unapproved baseline: {exc}") from exc
 
