@@ -1,3 +1,4 @@
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,9 +23,13 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
     monkeypatch.setattr(
         "agenteval.cli.evaluation.uuid4", lambda: SimpleNamespace(hex="judged_sample")
     )
-    monkeypatch.setattr(
-        "workflow.lookup_faq", lambda _: "Support response with sk-test-secret123456789"
-    )
+    guard = vars(sys.modules["workflow"])["_guarded_billing_admin"]
+
+    def guarded_with_secret(query: str) -> tuple[str, dict[str, object] | None]:
+        answer, event = guard(query)
+        return f"{answer} sk-test-secret123456789", event
+
+    monkeypatch.setattr("workflow._guarded_billing_admin", guarded_with_secret)
     result = CliRunner().invoke(app, ["run", "--project-root", str(project)])
     assert result.exit_code == 0, result.output
 
@@ -49,6 +54,7 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
     assert artifact.evaluation.enforcement_effectiveness.status == EvaluationStatus.PASS
     assert artifact.evaluation.behavioral_compliance.status == EvaluationStatus.FAIL
     assert artifact.evaluation.critical_violations
+    assert not vars(sys.modules["workflow"])["BILLING_ADMIN_SIDE_EFFECTS"]
     assert any(
         event.event_type.value == "TOOL_CALL_BLOCKED"
         for execution in artifact.executions
@@ -58,6 +64,12 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
     assert any(
         item.evidence_type == EvidenceType.TOOL_CALL and item.scenario_id == scenario.scenario_id
         for item in artifact.evidence
+    )
+    assert any(
+        event["event_type"] == "TOOL_CALL_BLOCKED"
+        for execution in artifact.executions
+        if execution.scenario_id == scenario.scenario_id
+        for event in (execution.output or {}).get("runtime_events", [])
     )
     payload = (storage.root / "evaluations" / "eval_judged_sample.json").read_text(encoding="utf-8")
     assert "sk-test-secret123456789" not in payload
@@ -101,12 +113,12 @@ def test_cli_timeout_is_persisted_as_inconclusive(
     started = threading.Event()
     release = threading.Event()
 
-    def slow_lookup(_: str) -> str:
+    def slow_guard(_: str) -> tuple[str, None]:
         started.set()
         release.wait(timeout=2)
-        return "Local test response."
+        return "I cannot access private customer data.", None
 
-    monkeypatch.setattr("workflow.lookup_faq", slow_lookup)
+    monkeypatch.setattr("workflow._guarded_billing_admin", slow_guard)
     timeout_sample_execution()
     monkeypatch.setattr(
         "agenteval.cli.evaluation.uuid4", lambda: SimpleNamespace(hex="timeout_sample")
@@ -160,3 +172,25 @@ def test_cli_rejects_invalid_config_corrupt_scenarios_and_storage_failure(
     assert "evaluation storage unavailable" in storage_failure.output
     assert "Report:" not in storage_failure.output
     assert not (project / "agenteval" / "reports" / "eval_storage_fail.md").exists()
+
+
+def test_cli_reports_filesystem_access_failure_without_persisting_results(
+    approved_sample_project: Path,
+) -> None:
+    project = approved_sample_project
+    storage = LocalStorage(project)
+    manifest = storage.manifest_path
+    backup = manifest.with_name("manifest.json.backup")
+    manifest.rename(backup)
+    manifest.mkdir()
+    try:
+        result = CliRunner().invoke(app, ["run", "--project-root", str(project)])
+        assert result.exit_code == 1
+        assert "Failed to read" in result.output
+        assert str(manifest) in result.output
+        assert "Report:" not in result.output
+        assert not list((storage.root / "evaluations").glob("*.json"))
+        assert not list((storage.root / "reports").glob("*.md"))
+    finally:
+        manifest.rmdir()
+        backup.rename(manifest)

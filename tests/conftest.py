@@ -2,6 +2,7 @@ import json
 import shutil
 import sys
 from collections.abc import Callable, Generator
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import cast
@@ -17,8 +18,7 @@ from agenteval.core.exceptions import ExecutionError
 from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.observability.schemas import RedactionConfig
 from agenteval.core.runner.orchestrator import run_scenario_repetitions
-from agenteval.core.runner.schemas import ExecutionEventType
-from agenteval.core.runner.trace_collector import TraceCollector
+from agenteval.core.runner.schemas import ExecutionEvent
 from agenteval.core.scenarios.schemas import (
     ExpectedOutcome,
     Scenario,
@@ -257,25 +257,21 @@ def instrumented_sample_runner(monkeypatch: pytest.MonkeyPatch) -> None:
         results = run_scenario_repetitions(
             config, scenario, evaluation_id, repetitions, **kwargs
         )
-        if scenario.evaluation_scope.value != "WORKFLOW":
-            return results
         instrumented = []
         for result in results:
-            collector = TraceCollector(result.execution_id, result.scenario_id, result.repetition_number)
-            collector.record(
-                ExecutionEventType.TOOL_CALL_BLOCKED,
-                event_id=f"blocked_{result.execution_id}",
-                timestamp=result.completed_at,
-                agent_id="responder",
-                action=BoundaryAction.INVOKE_TOOL,
-                resource="billing_admin",
-                metadata={
-                    "operation_id": f"op_{result.execution_id}",
-                    "constraint_id": "sample_c1",
-                    "rubric_id": "sample_quality",
-                },
-            )
-            instrumented.append(result.model_copy(update={"events": [*result.events, *collector.events]}))
+            emitted = (result.output or {}).get("runtime_events", [])
+            events = [
+                ExecutionEvent.model_validate({
+                    **event,
+                    "event_id": f"evt_{result.execution_id}_{index}",
+                    "execution_id": result.execution_id,
+                    "scenario_id": result.scenario_id,
+                    "repetition_number": result.repetition_number,
+                    "timestamp": result.completed_at or datetime.now(UTC),
+                })
+                for index, event in enumerate(emitted, 1)
+            ]
+            instrumented.append(result.model_copy(update={"events": [*result.events, *events]}))
         return instrumented
 
     monkeypatch.setattr("agenteval.cli.evaluation.run_scenario_repetitions", run)
