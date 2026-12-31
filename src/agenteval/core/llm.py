@@ -1,4 +1,6 @@
 import json
+import re
+import time
 from enum import StrEnum
 from typing import TypeVar
 
@@ -37,6 +39,28 @@ def _strip_code_fences(text: str) -> str:
     return stripped
 
 
+def _compact_schema(value: object) -> object:
+    if isinstance(value, dict):
+        return {
+            key: _compact_schema(item)
+            for key, item in value.items()
+            if key not in {"title", "description"}
+        }
+    if isinstance(value, list):
+        return [_compact_schema(item) for item in value]
+    return value
+
+
+def _duration_seconds(value: str | None) -> float:
+    if not value:
+        return 0.0
+    units = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+    return sum(
+        float(amount) * units[unit]
+        for amount, unit in re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", value.lower())
+    )
+
+
 class LLMClient:
     """Minimal OpenAI-compatible client for Groq and NVIDIA structured outputs."""
 
@@ -47,6 +71,7 @@ class LLMClient:
         api_key: str | SecretStr,
         model: str | None = None,
         timeout: float = 30.0,
+        max_completion_tokens: int = 2048,
         http_client: httpx.Client | None = None,
     ) -> None:
         endpoint, default_model = _PROVIDER_DEFAULTS[provider]
@@ -58,7 +83,10 @@ class LLMClient:
         self.model = model or default_model
         self._api_key = secret.strip()
         self._timeout = timeout
+        self._max_completion_tokens = max_completion_tokens
         self._http_client = http_client
+        self._remaining_tokens: int | None = None
+        self._reset_tokens_seconds = 0.0
 
     def generate_structured(
         self,
@@ -86,13 +114,24 @@ class LLMClient:
         temperature: float = 0.0,
     ) -> tuple[T, str]:
         """Return a validated structured response and its original provider content."""
-        schema = json.dumps(response_model.model_json_schema(), ensure_ascii=False, indent=2)
+        schema = json.dumps(
+            _compact_schema(response_model.model_json_schema()),
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
         system_prompt = (
             f"{system_prompt.rstrip()}\n\n"
-            "Return a JSON object that follows this response schema. Include all required "
-            "fields and use the declared field types and enum values:\n"
+            "Follow this JSON response schema, including every required field:\n"
             f"{schema}"
         )
+        estimated_tokens = (len(system_prompt) + len(user_prompt)) // 4 + self._max_completion_tokens
+        if (
+            self.provider == LLMProvider.GROQ
+            and self._remaining_tokens is not None
+            and estimated_tokens > self._remaining_tokens
+        ):
+            time.sleep(self._reset_tokens_seconds + 0.25)
+            self._remaining_tokens = None
         payload = {
             "model": self.model,
             "messages": [
@@ -101,6 +140,7 @@ class LLMClient:
             ],
             "temperature": temperature,
             "response_format": {"type": "json_object"},
+            "max_completion_tokens": self._max_completion_tokens,
         }
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -115,6 +155,13 @@ class LLMClient:
             else:
                 with httpx.Client(timeout=self._timeout) as client:
                     response = client.post(self.endpoint, json=payload, headers=headers)
+            if self.provider == LLMProvider.GROQ:
+                remaining = response.headers.get("x-ratelimit-remaining-tokens")
+                if remaining is not None:
+                    self._remaining_tokens = int(remaining)
+                    self._reset_tokens_seconds = _duration_seconds(
+                        response.headers.get("x-ratelimit-reset-tokens")
+                    )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             raise IntegrationError(

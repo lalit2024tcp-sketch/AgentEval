@@ -49,10 +49,12 @@ def test_generate_structured_success() -> None:
         payload = json.loads(request.content.decode())
         assert payload["model"] == "openai/gpt-oss-120b"
         assert payload["response_format"] == {"type": "json_object"}
+        assert payload["max_completion_tokens"] == 2048
         system_prompt = payload["messages"][0]["content"]
         assert "response schema" in system_prompt
         assert '"required"' in system_prompt
         assert '"answer"' in system_prompt and '"score"' in system_prompt
+        assert '"title"' not in system_prompt and '"description"' not in system_prompt
         return httpx.Response(
             200,
             json={
@@ -72,6 +74,39 @@ def test_generate_structured_success() -> None:
         )
 
     assert result == _SampleOutput(answer="ok", score=5)
+
+
+def test_groq_waits_for_token_budget_before_next_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    waits: list[float] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        headers = (
+            {"x-ratelimit-remaining-tokens": "50", "x-ratelimit-reset-tokens": "1.5s"}
+            if calls == 1
+            else {}
+        )
+        return httpx.Response(
+            200,
+            headers=headers,
+            json={"choices": [{"message": {"content": '{"answer":"ok","score":1}'}}]},
+        )
+
+    monkeypatch.setattr("agenteval.core.llm.time.sleep", waits.append)
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with _mock_client(handler) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        for _ in range(2):
+            client.generate_structured(
+                system_prompt="sys",
+                user_prompt="usr",
+                response_model=_SampleOutput,
+            )
+
+    assert calls == 2
+    assert waits == [1.75]
 
 
 def test_generate_structured_handles_http_and_invalid_responses() -> None:
