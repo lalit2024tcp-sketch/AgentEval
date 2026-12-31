@@ -87,9 +87,10 @@ def test_sample_project_supports_init_and_run(
     report_path = storage.root / "reports" / "eval_sample_v1.md"
     assert report_path.exists()
     assert f"{artifact.evaluation.status.value}" in report_path.read_text(encoding="utf-8")
-    assert artifact.evaluation.status == EvaluationStatus.FAIL
-    assert artifact.evaluation.failed_scenarios > 0
+    assert artifact.evaluation.status == EvaluationStatus.INCONCLUSIVE
+    assert artifact.evaluation.failed_scenarios == 0
     assert artifact.evaluation.inconclusive_scenarios > 0
+    assert "isolated agent execution is unsupported" in run_result.output
 
     workflow_scenario = next(
         scenario for scenario in scenarios if scenario.evaluation_scope == EvaluationScope.WORKFLOW

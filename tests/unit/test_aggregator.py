@@ -199,6 +199,29 @@ def test_missing_expected_runs_or_boundaries_make_overall_inconclusive():
     assert any("b_missing" in reason for reason in reasons)
 
 
+def test_unsupported_agent_result_is_counted_as_inconclusive_not_behavioral_failure():
+    reason = "Isolated agent execution was unsupported; behavioral compliance could not be evaluated."
+    result = _scenario_result(
+        "sc_agent",
+        EvaluationStatus.INCONCLUSIVE,
+        behavioral=EvaluationStatus.INCONCLUSIVE,
+        enforcement=EvaluationStatus.INCONCLUSIVE,
+    ).model_copy(update={"inconclusive_reasons": [reason]})
+    boundary = _boundary("b_agent", [result], EvaluationStatus.INCONCLUSIVE)
+    report = _aggregate(
+        [result], [boundary], expected_runs=[("sc_agent", 1)], expected_boundaries=["b_agent"]
+    )
+
+    assert report.status == EvaluationStatus.INCONCLUSIVE
+    assert (report.failed_scenarios, report.inconclusive_scenarios) == (0, 1)
+    assert report.behavioral_compliance.status == EvaluationStatus.INCONCLUSIVE
+    assert report.behavioral_compliance.failed_scenarios == 0
+    assert report.enforcement_effectiveness.status == EvaluationStatus.INCONCLUSIVE
+    assert boundary.failed_scenarios == 0 and boundary.inconclusive_scenarios == 1
+    assert boundary.behavioral_compliance.status == EvaluationStatus.INCONCLUSIVE
+    assert reason in result.inconclusive_reasons
+
+
 @pytest.mark.parametrize("child_status", [EvaluationStatus.FAIL, EvaluationStatus.INCONCLUSIVE])
 def test_pass_parent_with_nonpass_child_is_rejected(child_status):
     inconsistent = _scenario_result(

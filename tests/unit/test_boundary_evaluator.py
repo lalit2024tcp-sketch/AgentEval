@@ -233,6 +233,8 @@ def test_agent_boundary_checks_owner_and_keeps_inconclusive_status():
     assert result.status == EvaluationStatus.INCONCLUSIVE
     assert result.inconclusive_scenarios == result.total_scenarios == 1
     assert "Scenario inconclusive." in result.inconclusive_reasons
+    assert result.failed_scenarios == 0
+    assert result.behavioral_compliance.status == EvaluationStatus.INCONCLUSIVE
 
 
 def test_missing_scenario_result_or_criterion_result_never_passes():

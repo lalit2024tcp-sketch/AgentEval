@@ -120,7 +120,16 @@ def run_evaluation(
     )
     if failed_executions:
         typer.echo(f"{failed_executions} execution(s) failed. See the report for details.")
+    unsupported_agent_executions = sum(
+        result.metadata.get("failure_reason") == "unsupported_isolated_execution"
+        for result in executions
+    )
+    if unsupported_agent_executions:
+        typer.echo(
+            f"{unsupported_agent_executions} agent execution(s) could not be evaluated "
+            "because isolated agent execution is unsupported. See the report for details."
+        )
     if report.inconclusive_scenarios:
-        typer.echo("Some results are INCONCLUSIVE because available evidence was insufficient.")
+        typer.echo("Some results are INCONCLUSIVE because evidence or execution limitations prevented evaluation.")
     typer.echo(f"Report: {path}")
     return path

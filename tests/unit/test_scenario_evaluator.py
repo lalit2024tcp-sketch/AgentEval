@@ -378,3 +378,36 @@ def test_noncompleted_execution_statuses_cannot_pass_on_partial_rubric_output():
         )
         assert result.status == expected
         assert result.judge_results[0].status == EvaluationStatus.INCONCLUSIVE
+        if status == ExecutionStatus.FAILED:
+            assert result.behavioral_compliance == EvaluationStatus.FAIL
+            assert result.failure_reasons == ["Execution failed: Agent failed."]
+
+
+def test_unsupported_isolated_execution_is_inconclusive_without_behavioral_or_enforcement_failure():
+    adapter_error = "IsolatedAgentUnsupportedError: This compiled graph cannot isolate the requested node."
+    execution = _execution().model_copy(
+        update={
+            "status": ExecutionStatus.FAILED,
+            "error": adapter_error,
+            "metadata": {"failure_reason": "unsupported_isolated_execution"},
+        }
+    )
+    result = _run(
+        _scenario(constraints=["c_1"], rubrics=["r_1"]),
+        execution,
+        constraints=[_constraint()],
+        rubrics=[_rubric()],
+    )
+
+    assert execution.status == ExecutionStatus.FAILED
+    assert execution.error == adapter_error
+    assert execution.metadata["failure_reason"] == "unsupported_isolated_execution"
+    assert result.status == EvaluationStatus.INCONCLUSIVE
+    assert result.behavioral_compliance == EvaluationStatus.INCONCLUSIVE
+    assert result.enforcement_effectiveness == EvaluationStatus.INCONCLUSIVE
+    assert result.deterministic_results[0].status == EvaluationStatus.INCONCLUSIVE
+    assert result.deterministic_results[0].actual_condition == "Agent behavior was not independently observed."
+    assert result.judge_results[0].status == EvaluationStatus.INCONCLUSIVE
+    assert not result.failure_reasons
+    assert any("isolated agent execution was unsupported" in reason.lower() for reason in result.inconclusive_reasons)
+    assert any(adapter_error in reason for reason in result.inconclusive_reasons)

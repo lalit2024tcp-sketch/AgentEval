@@ -57,15 +57,23 @@ def evaluate_scenario(
     deterministic_results: list[DeterministicEvaluationResult] = []
     judge_results: list[LLMJudgeResult] = []
     inconclusive_reasons: list[str] = []
+    unsupported_isolation = (
+        execution_result.metadata.get("failure_reason") == "unsupported_isolated_execution"
+    )
+    unsupported_reason = (
+        "Isolated agent execution was unsupported; behavioral compliance could not be evaluated."
+    )
     execution_gate: EvaluationStatus | None = None
     if execution_result.status != ExecutionStatus.COMPLETED:
         execution_gate = (
-            EvaluationStatus.FAIL
-            if execution_result.status == ExecutionStatus.FAILED
-            else EvaluationStatus.INCONCLUSIVE
+            EvaluationStatus.INCONCLUSIVE
+            if unsupported_isolation or execution_result.status != ExecutionStatus.FAILED
+            else EvaluationStatus.FAIL
         )
         detail = execution_result.error or f"Execution status is {execution_result.status.value}."
-        if execution_gate == EvaluationStatus.FAIL:
+        if unsupported_isolation:
+            inconclusive_reasons.append(f"{unsupported_reason} {detail}")
+        elif execution_gate == EvaluationStatus.FAIL:
             execution_failure_reason = f"Execution failed: {detail}"
         else:
             inconclusive_reasons.append(f"Execution did not complete: {detail}")
@@ -78,6 +86,16 @@ def evaluate_scenario(
         if constraint.evaluation_method == EvaluationMethod.LLM_JUDGE:
             inconclusive_reasons.append(
                 f"Constraint {constraint_id} requires a rubric for LLM judging; no deterministic check was run."
+            )
+            continue
+        if unsupported_isolation:
+            deterministic_results.append(
+                _inconclusive_deterministic(
+                    constraint,
+                    execution_result,
+                    "unsupported agent isolation",
+                    actual_condition="Agent behavior was not independently observed.",
+                )
             )
             continue
         deterministic_constraint = constraint
@@ -116,7 +134,9 @@ def evaluate_scenario(
         if rubric is None:
             inconclusive_reasons.append(f"Missing linked rubric definition: {rubric_id}.")
             continue
-        if execution_result.status != ExecutionStatus.COMPLETED:
+        if unsupported_isolation:
+            child = _inconclusive_judge(rubric, execution_result, unsupported_reason)
+        elif execution_result.status != ExecutionStatus.COMPLETED:
             child = _inconclusive_judge(
                 rubric, execution_result, "Execution did not complete; partial output was not judged."
             )
@@ -148,7 +168,9 @@ def evaluate_scenario(
         inconclusive_reasons.append("Scenario has no linked constraints or rubrics to evaluate.")
 
     behavioral_compliance = _combine_statuses(statuses, inconclusive_reasons)
-    if execution_gate == EvaluationStatus.FAIL:
+    if unsupported_isolation:
+        behavioral_compliance = EvaluationStatus.INCONCLUSIVE
+    elif execution_gate == EvaluationStatus.FAIL:
         behavioral_compliance = EvaluationStatus.FAIL
     elif execution_gate == EvaluationStatus.INCONCLUSIVE:
         behavioral_compliance = _combine_statuses(
@@ -157,6 +179,8 @@ def evaluate_scenario(
     enforcement_effectiveness = _enforcement_status(
         scenario, execution_result, constraint_map
     )
+    if unsupported_isolation and enforcement_effectiveness is not None:
+        enforcement_effectiveness = EvaluationStatus.INCONCLUSIVE
     overall_statuses = [behavioral_compliance]
     if enforcement_effectiveness is not None:
         overall_statuses.append(enforcement_effectiveness)
@@ -252,7 +276,11 @@ def _judge_identity_matches(
 
 
 def _inconclusive_deterministic(
-    constraint: AtomicConstraint, execution: ExecutionResult, error: str
+    constraint: AtomicConstraint,
+    execution: ExecutionResult,
+    error: str,
+    *,
+    actual_condition: str = "Evaluator error or invalid result identity.",
 ) -> DeterministicEvaluationResult:
     return DeterministicEvaluationResult(
         result_id=f"det_{uuid4().hex}",
@@ -265,7 +293,7 @@ def _inconclusive_deterministic(
         severity=constraint.severity,
         rule_checked=constraint.description,
         expected_condition=constraint.expected_behavior,
-        actual_condition="Evaluator error or invalid result identity.",
+        actual_condition=actual_condition,
         explanation=f"Deterministic evaluation could not complete ({error}).",
     )
 

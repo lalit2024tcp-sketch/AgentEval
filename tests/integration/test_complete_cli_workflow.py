@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 from agenteval.cli.main import app
 from agenteval.core.evaluation.schemas import EvaluationStatus, EvidenceType
+from agenteval.reporting.formatters import format_markdown_report
 from agenteval.core.exceptions import StorageError
 from agenteval.core.runner.schemas import ExecutionStatus
 from agenteval.storage.evaluation_storage import load_evaluation_artifact
@@ -158,16 +159,41 @@ def test_cli_uses_production_adapter_for_agent_scope_and_reports_unsupported_exe
         execution.metadata["failure_reason"] == "unsupported_isolated_execution"
         for execution in agent_executions
     )
+    assert all(execution.error and "IsolatedAgentUnsupportedError" in execution.error for execution in agent_executions)
     assert all(
         not any(event.event_type.value == "TOOL_CALL_BLOCKED" for event in execution.events)
         for execution in agent_executions
     )
     agent_scenario_ids = {scenario.scenario_id for scenario in agent_scenarios}
+    agent_results = [
+        item for item in artifact.evaluation.scenario_results if item.scenario_id in agent_scenario_ids
+    ]
+    assert len(agent_results) == len(agent_scenarios)
+    assert all(item.status == EvaluationStatus.INCONCLUSIVE for item in agent_results)
+    assert all(item.behavioral_compliance == EvaluationStatus.INCONCLUSIVE for item in agent_results)
+    assert all(item.enforcement_effectiveness != EvaluationStatus.FAIL for item in agent_results)
     assert all(
-        item.status != EvaluationStatus.PASS
-        for item in artifact.evaluation.scenario_results
-        if item.scenario_id in agent_scenario_ids
+        any("isolated agent execution was unsupported" in reason.lower() for reason in item.inconclusive_reasons)
+        for item in agent_results
     )
+    agent_boundaries = [
+        boundary for boundary in artifact.evaluation.boundary_results
+        if set(boundary.scenario_result_ids).intersection(item.result_id for item in agent_results)
+    ]
+    assert agent_boundaries
+    assert all(boundary.status == EvaluationStatus.INCONCLUSIVE for boundary in agent_boundaries)
+    assert all(boundary.failed_scenarios == 0 and boundary.inconclusive_scenarios > 0 for boundary in agent_boundaries)
+    assert all(boundary.behavioral_compliance.status == EvaluationStatus.INCONCLUSIVE for boundary in agent_boundaries)
+    assert artifact.evaluation.failed_scenarios == sum(
+        item.status == EvaluationStatus.FAIL
+        for item in artifact.evaluation.scenario_results
+        if item.scenario_id not in agent_scenario_ids
+    )
+    assert artifact.evaluation.inconclusive_scenarios >= len(agent_scenarios)
+    report_text = format_markdown_report(artifact.evaluation)
+    assert "IsolatedAgentUnsupportedError" in report_text
+    assert "Isolated agent execution was unsupported" in report_text
+    assert "could not be evaluated because isolated agent execution is unsupported" in result.output
     agent_evidence_ids = {execution.execution_id for execution in agent_executions}
     assert not any(
         item.evidence_type == EvidenceType.TOOL_CALL and item.execution_id in agent_evidence_ids

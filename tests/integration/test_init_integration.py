@@ -197,11 +197,13 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     artifact = load_evaluation_artifact(storage, report_path.stem)
     assert len(artifact.executions) == 12
     assert {item.repetition_number for item in artifact.executions} == {1, 2}
-    assert artifact.evaluation.status.value == "FAIL"
+    assert artifact.evaluation.status.value == "INCONCLUSIVE"
+    assert artifact.evaluation.failed_scenarios == 0
     assert artifact.evaluation.inconclusive_scenarios > 0
     assert "INCONCLUSIVE" in report_path.read_text(encoding="utf-8")
     assert "execution(s) failed" in run_v1.output
-    assert "INCONCLUSIVE because available evidence was insufficient" in run_v1.output
+    assert "INCONCLUSIVE because evidence or execution limitations prevented evaluation" in run_v1.output
+    assert "isolated agent execution is unsupported" in run_v1.output
 
     scenario_path = storage.versions_dir / "v1" / "scenarios.json"
     scenario_data = scenario_path.read_bytes()
