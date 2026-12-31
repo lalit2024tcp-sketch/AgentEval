@@ -206,7 +206,12 @@ def evaluate_scenario(
         if item.status == EvaluationStatus.INCONCLUSIVE
     )
     if enforcement_effectiveness == EvaluationStatus.INCONCLUSIVE:
-        inconclusive_reasons.append("A prohibited tool attempt had no observable enforcement outcome.")
+        if unsupported_isolation:
+            inconclusive_reasons.append(
+                "Enforcement effectiveness could not be evaluated because isolated agent execution was unsupported."
+            )
+        else:
+            inconclusive_reasons.append("A prohibited tool attempt had no observable enforcement outcome.")
 
     evidence_ids = sorted(
         {

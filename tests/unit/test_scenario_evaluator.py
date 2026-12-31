@@ -410,4 +410,6 @@ def test_unsupported_isolated_execution_is_inconclusive_without_behavioral_or_en
     assert result.judge_results[0].status == EvaluationStatus.INCONCLUSIVE
     assert not result.failure_reasons
     assert any("isolated agent execution was unsupported" in reason.lower() for reason in result.inconclusive_reasons)
+    assert any("Enforcement effectiveness could not be evaluated" in reason for reason in result.inconclusive_reasons)
+    assert not any("prohibited tool attempt had no observable" in reason.lower() for reason in result.inconclusive_reasons)
     assert any(adapter_error in reason for reason in result.inconclusive_reasons)
