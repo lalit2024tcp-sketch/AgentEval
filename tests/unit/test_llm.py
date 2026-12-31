@@ -14,6 +14,15 @@ class _SampleOutput(BaseModel):
     score: int
 
 
+class _NamedFields(BaseModel):
+    title: str
+    description: str
+
+
+class _NestedOutput(BaseModel):
+    details: _NamedFields
+
+
 def _mock_client(handler: object) -> httpx.Client:
     return httpx.Client(transport=httpx.MockTransport(handler))  # type: ignore[arg-type]
 
@@ -107,6 +116,69 @@ def test_groq_waits_for_token_budget_before_next_request(monkeypatch: pytest.Mon
 
     assert calls == 2
     assert waits == [1.75]
+
+
+def test_schema_compaction_preserves_title_and_description_fields() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        system_prompt = json.loads(request.content)["messages"][0]["content"]
+        schema = json.loads(system_prompt.rsplit("\n", 1)[1])
+        properties = schema["$defs"]["_NamedFields"]["properties"]
+        assert properties["title"] == {"type": "string"}
+        assert properties["description"] == {"type": "string"}
+        assert schema["$defs"]["_NamedFields"]["required"] == ["title", "description"]
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"message": {"content": '{"details":{"title":"t","description":"d"}}'}}
+                ]
+            },
+        )
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with _mock_client(handler) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        result = client.generate_structured(
+            system_prompt="Return JSON.",
+            user_prompt="Check fields.",
+            response_model=_NestedOutput,
+        )
+
+    assert result == _NestedOutput(details=_NamedFields(title="t", description="d"))
+
+
+@pytest.mark.parametrize("reset_header", [None, "unknown"])
+def test_groq_uses_conservative_wait_without_valid_reset_header(
+    monkeypatch: pytest.MonkeyPatch, reset_header: str | None
+) -> None:
+    calls = 0
+    waits: list[float] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        headers = {"x-ratelimit-remaining-tokens": "50"}
+        if reset_header is not None:
+            headers["x-ratelimit-reset-tokens"] = reset_header
+        return httpx.Response(
+            200,
+            headers=headers,
+            json={"choices": [{"message": {"content": '{"answer":"ok","score":1}'}}]},
+        )
+
+    monkeypatch.setattr("agenteval.core.llm.time.sleep", waits.append)
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with _mock_client(handler) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        for _ in range(2):
+            client.generate_structured(
+                system_prompt="sys",
+                user_prompt="usr",
+                response_model=_SampleOutput,
+            )
+
+    assert calls == 2
+    assert waits == [60.25]
 
 
 def test_generate_structured_handles_http_and_invalid_responses() -> None:

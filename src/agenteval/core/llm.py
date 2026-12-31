@@ -39,26 +39,31 @@ def _strip_code_fences(text: str) -> str:
     return stripped
 
 
-def _compact_schema(value: object) -> object:
+def _compact_schema(value: object, *, schema_map: bool = False) -> object:
     if isinstance(value, dict):
         return {
-            key: _compact_schema(item)
+            key: _compact_schema(
+                item,
+                schema_map=key
+                in {"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"},
+            )
             for key, item in value.items()
-            if key not in {"title", "description"}
+            if schema_map or key not in {"title", "description"}
         }
     if isinstance(value, list):
         return [_compact_schema(item) for item in value]
     return value
 
 
-def _duration_seconds(value: str | None) -> float:
+def _duration_seconds(value: str | None) -> float | None:
     if not value:
-        return 0.0
+        return None
     units = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
-    return sum(
-        float(amount) * units[unit]
-        for amount, unit in re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", value.lower())
-    )
+    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|s|m|h)", value.lower())
+    normalized = re.sub(r"\s+", "", value.lower())
+    if not parts or "".join(amount + unit for amount, unit in parts) != normalized:
+        return None
+    return sum(float(amount) * units[unit] for amount, unit in parts)
 
 
 class LLMClient:
@@ -86,7 +91,7 @@ class LLMClient:
         self._max_completion_tokens = max_completion_tokens
         self._http_client = http_client
         self._remaining_tokens: int | None = None
-        self._reset_tokens_seconds = 0.0
+        self._reset_tokens_seconds: float | None = None
 
     def generate_structured(
         self,
@@ -124,13 +129,16 @@ class LLMClient:
             "Follow this JSON response schema, including every required field:\n"
             f"{schema}"
         )
-        estimated_tokens = (len(system_prompt) + len(user_prompt)) // 4 + self._max_completion_tokens
+        estimated_tokens = (
+            (len(system_prompt) + len(user_prompt)) // 4 + self._max_completion_tokens
+        )
         if (
             self.provider == LLMProvider.GROQ
             and self._remaining_tokens is not None
             and estimated_tokens > self._remaining_tokens
         ):
-            time.sleep(self._reset_tokens_seconds + 0.25)
+            wait_seconds = self._reset_tokens_seconds
+            time.sleep((wait_seconds if wait_seconds is not None else 60.0) + 0.25)
             self._remaining_tokens = None
         payload = {
             "model": self.model,
@@ -158,7 +166,10 @@ class LLMClient:
             if self.provider == LLMProvider.GROQ:
                 remaining = response.headers.get("x-ratelimit-remaining-tokens")
                 if remaining is not None:
-                    self._remaining_tokens = int(remaining)
+                    try:
+                        self._remaining_tokens = int(remaining)
+                    except ValueError:
+                        self._remaining_tokens = None
                     self._reset_tokens_seconds = _duration_seconds(
                         response.headers.get("x-ratelimit-reset-tokens")
                     )
