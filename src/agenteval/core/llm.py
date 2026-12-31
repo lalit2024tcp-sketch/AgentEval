@@ -19,7 +19,7 @@ class LLMProvider(StrEnum):
 _PROVIDER_DEFAULTS: dict[LLMProvider, tuple[str, str]] = {
     LLMProvider.GROQ: (
         "https://api.groq.com/openai/v1/chat/completions",
-        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-120b",
     ),
     LLMProvider.NVIDIA: (
         "https://integrate.api.nvidia.com/v1/chat/completions",

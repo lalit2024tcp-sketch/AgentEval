@@ -47,6 +47,7 @@ def test_generate_structured_success() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer gsk-test"
         payload = json.loads(request.content.decode())
+        assert payload["model"] == "openai/gpt-oss-120b"
         assert payload["response_format"] == {"type": "json_object"}
         system_prompt = payload["messages"][0]["content"]
         assert "response schema" in system_prompt
