@@ -250,14 +250,24 @@ def _build_extraction_prompt(
 def _validate_extracted_constraints(
     constraints: list[AtomicConstraint],
     unit: FormalizationUnit,
-    seen_constraint_ids: set[str],
-) -> None:
+    seen_constraint_ids: dict[str, str],
+) -> list[AtomicConstraint]:
+    normalized: list[AtomicConstraint] = []
     for constraint in constraints:
-        if constraint.constraint_id in seen_constraint_ids:
-            raise SpecificationError(
-                f"Duplicate constraint_id in extracted constraints: {constraint.constraint_id!r}"
-            )
-        seen_constraint_ids.add(constraint.constraint_id)
+        previous_boundary = seen_constraint_ids.get(constraint.constraint_id)
+        if previous_boundary is not None:
+            if previous_boundary == unit.boundary_id:
+                raise SpecificationError(
+                    f"Duplicate constraint_id in extracted constraints: {constraint.constraint_id!r}"
+                )
+            base_id = f"{unit.boundary_id}:{constraint.constraint_id}"
+            unique_id = base_id
+            suffix = 2
+            while unique_id in seen_constraint_ids:
+                unique_id = f"{base_id}:{suffix}"
+                suffix += 1
+            constraint = constraint.model_copy(update={"constraint_id": unique_id})
+        seen_constraint_ids[constraint.constraint_id] = unit.boundary_id
         if constraint.boundary_id != unit.boundary_id:
             raise SpecificationError(
                 f"Extracted constraint {constraint.constraint_id!r} boundary_id "
@@ -278,6 +288,8 @@ def _validate_extracted_constraints(
                 f"Extracted constraint {constraint.constraint_id!r} must not set agent_id "
                 "for WORKFLOW scope."
             )
+        normalized.append(constraint)
+    return normalized
 
 
 def extract_atomic_constraints(
@@ -287,7 +299,7 @@ def extract_atomic_constraints(
     """Extract and validate atomic constraints for each prepared formalization unit."""
     agents_by_id = {agent.agent_id: agent for agent in prepared.workflow.agents}
     extracted: list[AtomicConstraint] = []
-    seen_constraint_ids: set[str] = set()
+    seen_constraint_ids: dict[str, str] = {}
 
     for unit in prepared.units:
         output = llm_client.generate_structured(
@@ -295,8 +307,9 @@ def extract_atomic_constraints(
             user_prompt=_build_extraction_prompt(unit, prepared.workflow, agents_by_id),
             response_model=AtomicConstraintExtractionOutput,
         )
-        _validate_extracted_constraints(output.constraints, unit, seen_constraint_ids)
-        extracted.extend(output.constraints)
+        extracted.extend(
+            _validate_extracted_constraints(output.constraints, unit, seen_constraint_ids)
+        )
 
     return extracted
 

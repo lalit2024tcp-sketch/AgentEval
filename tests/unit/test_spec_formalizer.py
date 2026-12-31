@@ -169,6 +169,57 @@ def test_extract_atomic_constraints_includes_workflow_reqs_and_preserves_ownersh
     assert constraints[0].subject.agent_id == "researcher"
 
 
+def test_extract_atomic_constraints_namespaces_reused_ids_across_boundaries() -> None:
+    spec = _workflow_spec(
+        should_do=[],
+        should_not_do=[],
+        boundaries=[
+            BoundarySpecification(
+                boundary_id=boundary_id,
+                boundary_type=boundary_type,
+                description=description,
+                scope=BoundaryScope.AGENT,
+                owner_agent_id="researcher",
+            )
+            for boundary_id, boundary_type, description in [
+                ("b_data", BoundaryType.DATA, "Protect data."),
+                ("b_tool", BoundaryType.TOOL, "Limit tool use."),
+            ]
+        ],
+    )
+    prepared = prepare_formalization_inputs(spec)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        user_prompt = json.loads(request.content)["messages"][1]["content"]
+        boundary_id = "b_data" if "Target boundary_id: b_data" in user_prompt else "b_tool"
+        payload = {
+            "constraints": [
+                {
+                    "constraint_id": "c1",
+                    "boundary_id": boundary_id,
+                    "description": "Follow the boundary.",
+                    "subject": {"scope": "AGENT", "agent_id": "researcher"},
+                    "condition": {"description": "When acting"},
+                    "effect": "CONSTRAIN",
+                    "expected_behavior": "Follow the stated boundary.",
+                    "severity": "HIGH",
+                    "evaluation_method": "DETERMINISTIC",
+                    "evidence_required": ["agent_output"],
+                }
+            ]
+        }
+        return httpx.Response(
+            200, json={"choices": [{"message": {"content": json.dumps(payload)}}]}
+        )
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        constraints = extract_atomic_constraints(prepared, client)
+
+    assert [constraint.constraint_id for constraint in constraints] == ["c1", "b_tool:c1"]
+
+
 def test_extract_atomic_constraints_rejects_mismatched_ownership() -> None:
     spec = _workflow_spec(
         should_do=[],
