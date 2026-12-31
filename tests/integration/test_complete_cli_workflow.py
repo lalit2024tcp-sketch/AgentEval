@@ -146,6 +146,7 @@ def test_cli_uses_production_adapter_for_agent_scope_and_reports_unsupported_exe
         for scenario in load_approved_scenarios(storage, "v1")
         if scenario.evaluation_scope.value == "AGENT"
     ]
+    assert agent_scenarios
     agent_executions = [
         execution
         for execution in artifact.executions
