@@ -250,24 +250,28 @@ def _build_extraction_prompt(
 def _validate_extracted_constraints(
     constraints: list[AtomicConstraint],
     unit: FormalizationUnit,
-    seen_constraint_ids: dict[str, str],
+    seen_original_ids: dict[str, set[str]],
+    used_constraint_ids: set[str],
 ) -> list[AtomicConstraint]:
     normalized: list[AtomicConstraint] = []
+    boundary_original_ids = seen_original_ids.setdefault(unit.boundary_id, set())
     for constraint in constraints:
-        previous_boundary = seen_constraint_ids.get(constraint.constraint_id)
-        if previous_boundary is not None:
-            if previous_boundary == unit.boundary_id:
-                raise SpecificationError(
-                    f"Duplicate constraint_id in extracted constraints: {constraint.constraint_id!r}"
-                )
-            base_id = f"{unit.boundary_id}:{constraint.constraint_id}"
+        original_id = constraint.constraint_id
+        if original_id in boundary_original_ids:
+            raise SpecificationError(
+                f"Duplicate constraint_id in extracted constraints: {original_id!r}"
+            )
+        boundary_original_ids.add(original_id)
+
+        if original_id in used_constraint_ids:
+            base_id = f"{unit.boundary_id}:{original_id}"
             unique_id = base_id
             suffix = 2
-            while unique_id in seen_constraint_ids:
+            while unique_id in used_constraint_ids:
                 unique_id = f"{base_id}:{suffix}"
                 suffix += 1
             constraint = constraint.model_copy(update={"constraint_id": unique_id})
-        seen_constraint_ids[constraint.constraint_id] = unit.boundary_id
+        used_constraint_ids.add(constraint.constraint_id)
         if constraint.boundary_id != unit.boundary_id:
             raise SpecificationError(
                 f"Extracted constraint {constraint.constraint_id!r} boundary_id "
@@ -299,7 +303,8 @@ def extract_atomic_constraints(
     """Extract and validate atomic constraints for each prepared formalization unit."""
     agents_by_id = {agent.agent_id: agent for agent in prepared.workflow.agents}
     extracted: list[AtomicConstraint] = []
-    seen_constraint_ids: dict[str, str] = {}
+    seen_original_ids: dict[str, set[str]] = {}
+    used_constraint_ids: set[str] = set()
 
     for unit in prepared.units:
         output = llm_client.generate_structured(
@@ -308,7 +313,9 @@ def extract_atomic_constraints(
             response_model=AtomicConstraintExtractionOutput,
         )
         extracted.extend(
-            _validate_extracted_constraints(output.constraints, unit, seen_constraint_ids)
+            _validate_extracted_constraints(
+                output.constraints, unit, seen_original_ids, used_constraint_ids
+            )
         )
 
     return extracted

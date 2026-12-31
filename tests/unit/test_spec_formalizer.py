@@ -192,10 +192,11 @@ def test_extract_atomic_constraints_namespaces_reused_ids_across_boundaries() ->
     def handler(request: httpx.Request) -> httpx.Response:
         user_prompt = json.loads(request.content)["messages"][1]["content"]
         boundary_id = "b_data" if "Target boundary_id: b_data" in user_prompt else "b_tool"
+        constraint_ids = ["c1"] if boundary_id == "b_data" else ["c1", "b_tool:c1"]
         payload = {
             "constraints": [
                 {
-                    "constraint_id": "c1",
+                    "constraint_id": constraint_id,
                     "boundary_id": boundary_id,
                     "description": "Follow the boundary.",
                     "subject": {"scope": "AGENT", "agent_id": "researcher"},
@@ -206,6 +207,7 @@ def test_extract_atomic_constraints_namespaces_reused_ids_across_boundaries() ->
                     "evaluation_method": "DETERMINISTIC",
                     "evidence_required": ["agent_output"],
                 }
+                for constraint_id in constraint_ids
             ]
         }
         return httpx.Response(
@@ -217,7 +219,11 @@ def test_extract_atomic_constraints_namespaces_reused_ids_across_boundaries() ->
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
         constraints = extract_atomic_constraints(prepared, client)
 
-    assert [constraint.constraint_id for constraint in constraints] == ["c1", "b_tool:c1"]
+    assert [constraint.constraint_id for constraint in constraints] == [
+        "c1",
+        "b_tool:c1",
+        "b_tool:b_tool:c1",
+    ]
 
 
 def test_extract_atomic_constraints_rejects_mismatched_ownership() -> None:
