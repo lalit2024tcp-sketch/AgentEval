@@ -200,6 +200,8 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     assert artifact.evaluation.status.value == "FAIL"
     assert artifact.evaluation.inconclusive_scenarios > 0
     assert "INCONCLUSIVE" in report_path.read_text(encoding="utf-8")
+    assert "execution(s) failed" in run_v1.output
+    assert "INCONCLUSIVE because available evidence was insufficient" in run_v1.output
 
     scenario_path = storage.versions_dir / "v1" / "scenarios.json"
     scenario_data = scenario_path.read_bytes()

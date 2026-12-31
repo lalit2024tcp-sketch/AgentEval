@@ -113,5 +113,14 @@ def run_evaluation(
     )
     path = storage.root / "reports" / f"{evaluation_id}.md"
     atomic_write_text(path, format_markdown_report(artifact.evaluation), overwrite=False)
-    typer.echo(f"Evaluation {report.status.value}. Report: {path}")
+    failed_executions = sum(result.status.value == "FAILED" for result in executions)
+    typer.echo(
+        f"Evaluation {report.status.value}: {report.passed_scenarios} passed, "
+        f"{report.failed_scenarios} failed, {report.inconclusive_scenarios} inconclusive."
+    )
+    if failed_executions:
+        typer.echo(f"{failed_executions} execution(s) failed. See the report for details.")
+    if report.inconclusive_scenarios:
+        typer.echo("Some results are INCONCLUSIVE because available evidence was insufficient.")
+    typer.echo(f"Report: {path}")
     return path

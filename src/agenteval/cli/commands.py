@@ -13,6 +13,9 @@ def _execute[T](operation: Callable[[], T]) -> T:
     """Run a module operation and translate domain failures into a CLI failure."""
     try:
         return operation()
+    except typer.Abort as exc:
+        typer.echo("Operation cancelled. No success was reported.", err=True)
+        raise typer.Exit(code=1) from exc
     except AgentEvalError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc

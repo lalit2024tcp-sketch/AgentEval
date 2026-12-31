@@ -69,6 +69,39 @@ def test_init_command_translates_domain_error_to_exit(monkeypatch: object, tmp_p
     assert "Error: init failed" in result.output
 
 
+def test_cli_reports_approval_cancellation_without_success(monkeypatch: object, tmp_path: Path) -> None:
+    import typer
+    from pytest import MonkeyPatch
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+
+    def cancel(**_: object) -> None:
+        raise typer.Abort()
+
+    monkeypatch.setattr("agenteval.cli.commands.run_init", cancel)
+    result = runner.invoke(app, ["init", "--config", str(tmp_path / "missing.yaml")])
+    assert result.exit_code == 1
+    assert "Operation cancelled" in result.output
+    assert "Saved approved baseline" not in result.output
+
+
+def test_init_reports_actionable_configuration_error(monkeypatch: object, tmp_path: Path) -> None:
+    from pytest import MonkeyPatch
+
+    from agenteval.core.exceptions import ConfigurationError
+
+    assert isinstance(monkeypatch, MonkeyPatch)
+
+    def fail_init(**_: object) -> None:
+        raise ConfigurationError("Invalid field workflow.entrypoint in config.yaml")
+
+    monkeypatch.setattr("agenteval.cli.commands.run_init", fail_init)
+    result = runner.invoke(app, ["init", "--config", str(tmp_path / "config.yaml")])
+    assert result.exit_code == 1
+    assert "workflow.entrypoint" in result.output
+    assert "Saved approved baseline" not in result.output
+
+
 def test_run_command_invokes_evaluation(monkeypatch: object, tmp_path: Path) -> None:
     from pytest import MonkeyPatch
 
