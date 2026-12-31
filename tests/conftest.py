@@ -1,10 +1,12 @@
 import shutil
 import sys
+from collections.abc import Callable
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from agenteval.core.exceptions import ExecutionError
 from agenteval.core.scenarios.schemas import (
     ExpectedOutcome,
     Scenario,
@@ -25,13 +27,27 @@ from agenteval.core.spec.schemas import (
 
 
 @pytest.fixture
-def sample_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def sample_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     source = Path(__file__).parent.parent / "examples" / "sample_project"
     project = tmp_path / "sample"
     shutil.copytree(source, project)
     monkeypatch.syspath_prepend(str(project))
-    sys.modules.pop("workflow", None)
-    return project
+    missing = object()
+    previous = sys.modules.pop("workflow", missing)
+    try:
+        yield project
+    finally:
+        sys.modules.pop("workflow", None)
+        if previous is not missing:
+            sys.modules["workflow"] = previous
+        assert sys.modules.get("workflow", missing) is previous
+
+
+@pytest.fixture
+def prior_workflow_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    module = ModuleType("workflow")
+    monkeypatch.setitem(sys.modules, "workflow", module)
+    return module
 
 
 @pytest.fixture
@@ -107,3 +123,14 @@ def deterministic_cli_services(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr("agenteval.cli.init.generate_scenarios", generate)
     monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_: SimpleNamespace())
+
+
+@pytest.fixture
+def fail_sample_execution(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    def inject() -> None:
+        def fail(*_: object, **__: object) -> None:
+            raise ExecutionError("sample execution failure")
+
+        monkeypatch.setattr("agenteval.cli.evaluation.run_scenario_repetitions", fail)
+
+    return inject
