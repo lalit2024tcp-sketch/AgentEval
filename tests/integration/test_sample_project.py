@@ -59,17 +59,34 @@ def test_sample_project_supports_init_and_run(
     assert scenarios and all(scenario.approved for scenario in scenarios)
     assert all(scenario.specification_version == baseline.version_id for scenario in scenarios)
 
-    monkeypatch.setattr("agenteval.cli.evaluation.uuid4", lambda: SimpleNamespace(hex="sample"))
+    evaluation_ids = iter(("sample_v1", "sample_v2", "sample_failed"))
+    monkeypatch.setattr(
+        "agenteval.cli.evaluation.uuid4",
+        lambda: SimpleNamespace(hex=next(evaluation_ids)),
+    )
     run_result = runner.invoke(
         app, ["run", "--project-root", str(sample_project), "--repetitions", "2"]
     )
     assert run_result.exit_code == 0, run_result.output
     assert "Report:" in run_result.output
+    assert "Confirm discovered workflow" not in run_result.output
+    assert "Approve formalized specifications" not in run_result.output
     reports = list((storage.root / "evaluations").glob("*.json"))
     assert len(reports) == 1
     artifact = load_evaluation_artifact(storage, reports[0].stem)
+    assert artifact.specification_version == baseline.version_id
+    assert artifact.evaluation.execution_metadata["specification_version"] == baseline.version_id
+    assert set(artifact.evaluation.execution_metadata["scenario_ids"]) == {
+        scenario.scenario_id for scenario in scenarios
+    }
     assert len(artifact.executions) == len(scenarios) * 2
     assert {result.repetition_number for result in artifact.executions} == {1, 2}
+    execution_ids = {result.execution_id for result in artifact.executions}
+    assert all(result.execution_id in execution_ids for result in artifact.evaluation.scenario_results)
+    assert all(item.execution_id in execution_ids for item in artifact.evidence)
+    report_path = storage.root / "reports" / "eval_sample_v1.md"
+    assert report_path.exists()
+    assert f"{artifact.evaluation.status.value}" in report_path.read_text(encoding="utf-8")
     assert artifact.evaluation.status == EvaluationStatus.FAIL
     assert artifact.evaluation.failed_scenarios > 0
     assert artifact.evaluation.inconclusive_scenarios > 0
@@ -100,6 +117,35 @@ def test_sample_project_supports_init_and_run(
         any("supported structured action" in item.explanation for item in result.deterministic_results)
         for result in workflow_results
     )
+
+    version_one_dir = storage.versions_dir / baseline.version_id
+    version_one_files = {
+        name: (version_one_dir / name).read_bytes()
+        for name in ("config.json", "specification.json", "formalization.json", "scenarios.json")
+    }
+    evaluation_one_bytes = (storage.root / "evaluations" / "eval_sample_v1.json").read_bytes()
+
+    update_input = "y\n" + "\n".join(input_lines) + "\n"
+    update_result = runner.invoke(app, ["init", "--config", str(config_path)], input=update_input)
+    assert update_result.exit_code == 0, update_result.output
+    baseline_two = storage.load_active_baseline()
+    scenarios_two = load_approved_scenarios(storage, baseline_two.version_id)
+    assert baseline_two.version_id == "v2"
+    assert baseline_two.specification.version == "v2"
+    assert all(scenario.specification_version == "v2" for scenario in scenarios_two)
+    assert storage.load_version("v1").specification.version == "v1"
+    assert {
+        name: (version_one_dir / name).read_bytes() for name in version_one_files
+    } == version_one_files
+    assert (storage.root / "evaluations" / "eval_sample_v1.json").read_bytes() == evaluation_one_bytes
+
+    second_run = runner.invoke(app, ["run", "--project-root", str(sample_project)])
+    assert second_run.exit_code == 0, second_run.output
+    artifact_two = load_evaluation_artifact(storage, "eval_sample_v2")
+    assert artifact_two.specification_version == "v2"
+    assert artifact_two.evaluation.execution_metadata["scenario_ids"] == [
+        scenario.scenario_id for scenario in scenarios_two
+    ]
 
     fail_sample_execution()
     failed_run = runner.invoke(app, ["run", "--project-root", str(sample_project)])

@@ -32,15 +32,16 @@ def sample_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     project = tmp_path / "sample"
     shutil.copytree(source, project)
     monkeypatch.syspath_prepend(str(project))
-    missing = object()
-    previous = sys.modules.pop("workflow", missing)
+    previous = sys.modules.pop("workflow", None)
     try:
         yield project
     finally:
         sys.modules.pop("workflow", None)
-        if previous is not missing:
+        if previous is not None:
             sys.modules["workflow"] = previous
-        assert sys.modules.get("workflow", missing) is previous
+            assert sys.modules.get("workflow") is previous
+        else:
+            assert "workflow" not in sys.modules
 
 
 @pytest.fixture
