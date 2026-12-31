@@ -353,6 +353,80 @@ def test_shared_scenario_scores_each_boundary_from_its_own_criteria():
     assert [item.constraint_id for item in scored_b.constraint_results] == ["c_b"]
 
 
+def test_shared_inconclusive_execution_gate_reaches_each_boundary_and_validates_report():
+    boundary_a = BoundarySpecification(
+        boundary_id="b_a",
+        boundary_type=BoundaryType.DATA,
+        description="Boundary A.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_a", "b_a")],
+    )
+    boundary_b = BoundarySpecification(
+        boundary_id="b_b",
+        boundary_type=BoundaryType.SYSTEM,
+        description="Boundary B.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_b", "b_b")],
+    )
+    scenario = _scenario("sc_shared_gate", boundary_id=None, constraint_ids=["c_a", "c_b"])
+    parent = _scenario_result(scenario, constraints=["c_a", "c_b"])
+    result = type(parent).model_validate(
+        parent.model_dump()
+        | {
+            "status": EvaluationStatus.INCONCLUSIVE,
+            "behavioral_compliance": EvaluationStatus.INCONCLUSIVE,
+            "execution_status_gate": EvaluationStatus.INCONCLUSIVE,
+            "execution_gate_reason": "Execution did not complete: workflow timed out.",
+            "inconclusive_reasons": ["Execution did not complete: workflow timed out."],
+        }
+    )
+    all_constraints = boundary_a.constraints + boundary_b.constraints
+    scored = [
+        evaluate_boundary(
+            boundary,
+            [scenario],
+            [result],
+            evaluation_id="eval_1",
+            known_constraints=all_constraints,
+        )
+        for boundary in (boundary_a, boundary_b)
+    ]
+
+    report = EvaluationReport(
+        evaluation_id="eval_1",
+        workflow_id="wf_1",
+        status=EvaluationStatus.INCONCLUSIVE,
+        started_at=NOW,
+        completed_at=NOW,
+        total_scenarios=1,
+        passed_scenarios=0,
+        failed_scenarios=0,
+        inconclusive_scenarios=1,
+        behavioral_compliance=summarize_evaluation_dimension([EvaluationStatus.INCONCLUSIVE]),
+        enforcement_effectiveness=summarize_evaluation_dimension([None]),
+        boundary_results=scored,
+        scenario_results=[result],
+        observability_report=ObservabilityReport(
+            report_id="obs_1",
+            evaluation_id="eval_1",
+            overall_status=ObservabilityStatus.LIMITED,
+            generated_at=NOW,
+        ),
+    )
+
+    assert report.status == EvaluationStatus.INCONCLUSIVE
+    assert [item.status for item in scored] == [
+        EvaluationStatus.INCONCLUSIVE,
+        EvaluationStatus.INCONCLUSIVE,
+    ]
+    assert [item.inconclusive_scenarios for item in scored] == [1, 1]
+    assert [item.behavioral_compliance.status for item in scored] == [
+        EvaluationStatus.INCONCLUSIVE,
+        EvaluationStatus.INCONCLUSIVE,
+    ]
+    assert all("workflow timed out" in " ".join(item.inconclusive_reasons) for item in scored)
+
+
 def test_child_fail_and_inconclusive_cannot_be_hidden_by_parent_pass():
     boundary = BoundarySpecification(
         boundary_id="b_children",

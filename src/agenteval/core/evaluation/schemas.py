@@ -185,6 +185,8 @@ class ScenarioEvaluationResult(_StrictEvaluationModel):
     behavioral_compliance: EvaluationStatus
     enforcement_effectiveness: EvaluationStatus | None = None
     enforcement_results_by_constraint: dict[NonEmptyStr, EvaluationStatus] = Field(default_factory=dict)
+    execution_status_gate: EvaluationStatus | None = None
+    execution_gate_reason: NonEmptyStr | None = None
     failure_reasons: list[NonEmptyStr] = Field(default_factory=list)
     inconclusive_reasons: list[NonEmptyStr] = Field(default_factory=list)
     completed_at: datetime
@@ -196,6 +198,12 @@ class ScenarioEvaluationResult(_StrictEvaluationModel):
 
     @model_validator(mode="after")
     def _validate_nested_identities(self) -> "ScenarioEvaluationResult":
+        if (self.execution_status_gate is None) != (self.execution_gate_reason is None):
+            raise ValueError("Execution status gate and its reason must be present together.")
+        if self.execution_status_gate == EvaluationStatus.FAIL and self.status != EvaluationStatus.FAIL:
+            raise ValueError("A failed execution gate requires a failed scenario result.")
+        if self.execution_status_gate == EvaluationStatus.INCONCLUSIVE and self.status == EvaluationStatus.PASS:
+            raise ValueError("An inconclusive execution gate cannot produce a passing scenario result.")
         if self.status == EvaluationStatus.PASS and (
             self.behavioral_compliance != EvaluationStatus.PASS
             or self.enforcement_effectiveness not in (None, EvaluationStatus.PASS)

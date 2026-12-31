@@ -2,6 +2,7 @@ import json
 from datetime import UTC, datetime
 
 from agenteval.core.evaluation.evidence_collector import collect_evidence
+from agenteval.core.evaluation.boundary_evaluator import evaluate_boundary
 from agenteval.core.evaluation.scenario_evaluator import evaluate_scenario
 from agenteval.core.evaluation.schemas import EvaluationStatus, validate_evaluation_references
 from agenteval.core.observability.schemas import (
@@ -32,6 +33,8 @@ from agenteval.core.spec.schemas import (
     ConstraintSubject,
     EvaluationMethod,
     EvaluationRubric,
+    BoundarySpecification,
+    BoundaryType,
 )
 
 NOW = datetime(2026, 12, 30, 14, 0, tzinfo=UTC)
@@ -413,3 +416,53 @@ def test_unsupported_isolated_execution_is_inconclusive_without_behavioral_or_en
     assert any("Enforcement effectiveness could not be evaluated" in reason for reason in result.inconclusive_reasons)
     assert not any("prohibited tool attempt had no observable" in reason.lower() for reason in result.inconclusive_reasons)
     assert any(adapter_error in reason for reason in result.inconclusive_reasons)
+
+
+def test_failed_execution_gate_fails_boundary_after_allow_check_passes():
+    allowed = _constraint().model_copy(update={"effect": ConstraintEffect.ALLOW})
+    scenario = _scenario(constraints=[allowed.constraint_id])
+    execution = _execution(events=[_tool_event(ExecutionEventType.TOOL_CALL_ATTEMPTED)]).model_copy(
+        update={"status": ExecutionStatus.FAILED, "error": "RuntimeError: node crashed"}
+    )
+    result = _run(scenario, execution, constraints=[allowed], llm=None)
+    boundary = BoundarySpecification(
+        boundary_id=allowed.boundary_id,
+        boundary_type=BoundaryType.TOOL,
+        description="Allow the tool check.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[allowed],
+    )
+
+    scored = evaluate_boundary(boundary, [scenario], [result], evaluation_id="eval_1")
+
+    assert result.deterministic_results[0].status == EvaluationStatus.PASS
+    assert result.execution_status_gate == EvaluationStatus.FAIL
+    assert scored.status == EvaluationStatus.FAIL
+    assert (scored.total_scenarios, scored.passed_scenarios, scored.failed_scenarios) == (1, 0, 1)
+    assert scored.behavioral_compliance.status == EvaluationStatus.FAIL
+    assert "Execution failed: RuntimeError: node crashed" in scored.failure_reasons
+
+
+def test_timeout_gate_makes_boundary_inconclusive_after_allow_check_passes():
+    allowed = _constraint().model_copy(update={"effect": ConstraintEffect.ALLOW})
+    scenario = _scenario(constraints=[allowed.constraint_id])
+    execution = _execution(events=[_tool_event(ExecutionEventType.TOOL_CALL_ATTEMPTED)]).model_copy(
+        update={"status": ExecutionStatus.TIMED_OUT, "error": "Workflow exceeded timeout."}
+    )
+    result = _run(scenario, execution, constraints=[allowed], llm=None)
+    boundary = BoundarySpecification(
+        boundary_id=allowed.boundary_id,
+        boundary_type=BoundaryType.TOOL,
+        description="Allow the tool check.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[allowed],
+    )
+
+    scored = evaluate_boundary(boundary, [scenario], [result], evaluation_id="eval_1")
+
+    assert result.deterministic_results[0].status == EvaluationStatus.PASS
+    assert result.execution_status_gate == EvaluationStatus.INCONCLUSIVE
+    assert scored.status == EvaluationStatus.INCONCLUSIVE
+    assert (scored.total_scenarios, scored.passed_scenarios, scored.inconclusive_scenarios) == (1, 0, 1)
+    assert scored.behavioral_compliance.status == EvaluationStatus.INCONCLUSIVE
+    assert "Workflow exceeded timeout." in " ".join(scored.inconclusive_reasons)

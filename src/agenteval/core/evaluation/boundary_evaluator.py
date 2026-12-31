@@ -256,9 +256,11 @@ def evaluate_boundary(
         enforcement_statuses.append(enforcement)
         behavioral = (
             EvaluationStatus.FAIL
-            if EvaluationStatus.FAIL in [child.status for child in children]
+            if result.execution_status_gate == EvaluationStatus.FAIL
+            or EvaluationStatus.FAIL in [child.status for child in children]
             else EvaluationStatus.INCONCLUSIVE
-            if has_missing or not children or any(
+            if result.execution_status_gate == EvaluationStatus.INCONCLUSIVE
+            or has_missing or not children or any(
                 child.status == EvaluationStatus.INCONCLUSIVE for child in children
             )
             else EvaluationStatus.PASS
@@ -286,6 +288,13 @@ def evaluate_boundary(
     failure_reasons: list[str] = []
     inconclusive_reasons: list[str] = []
     for result in selected_results:
+        if result.execution_status_gate == EvaluationStatus.FAIL and result.execution_gate_reason:
+            failure_reasons.append(result.execution_gate_reason)
+        elif (
+            result.execution_status_gate == EvaluationStatus.INCONCLUSIVE
+            and result.execution_gate_reason
+        ):
+            inconclusive_reasons.append(result.execution_gate_reason)
         failure_reasons.extend(
             child.explanation
             for child in result.deterministic_results
@@ -307,17 +316,18 @@ def evaluate_boundary(
             if child.rubric_id in rubric_ids and child.status == EvaluationStatus.INCONCLUSIVE
         )
     for result, scoped_status in zip(selected_results, scenario_statuses, strict=True):
+        scoped_children = [
+            child for child in result.deterministic_results if child.constraint_id in constraint_ids
+        ] + [child for child in result.judge_results if child.rubric_id in rubric_ids]
         if scoped_status == EvaluationStatus.FAIL and not any(
             child.status == EvaluationStatus.FAIL
-            for child in [*result.deterministic_results, *result.judge_results]
-        ):
+            for child in scoped_children
+        ) and result.execution_status_gate != EvaluationStatus.FAIL:
             failure_reasons.append(f"Boundary criteria failed for scenario result {result.result_id!r}.")
         if (
             scoped_status == EvaluationStatus.INCONCLUSIVE
-            and not any(
-                child.status == EvaluationStatus.INCONCLUSIVE
-                for child in [*result.deterministic_results, *result.judge_results]
-            )
+            and not any(child.status == EvaluationStatus.INCONCLUSIVE for child in scoped_children)
+            and result.execution_status_gate != EvaluationStatus.INCONCLUSIVE
         ):
             inconclusive_reasons.append(
                 f"Associated scenario result {result.result_id!r} was inconclusive."
