@@ -2,7 +2,6 @@ import json
 import shutil
 import sys
 from collections.abc import Callable, Generator
-from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import cast
@@ -18,7 +17,6 @@ from agenteval.core.exceptions import ExecutionError
 from agenteval.core.llm import LLMProvider, create_llm_client
 from agenteval.core.observability.schemas import RedactionConfig
 from agenteval.core.runner.orchestrator import run_scenario_repetitions
-from agenteval.core.runner.schemas import ExecutionEvent
 from agenteval.core.scenarios.schemas import (
     ExpectedOutcome,
     Scenario,
@@ -249,32 +247,6 @@ def judged_sample_services(
         yield transport
     finally:
         transport.close()
-
-
-@pytest.fixture
-def instrumented_sample_runner(monkeypatch: pytest.MonkeyPatch) -> None:
-    def run(config, scenario, evaluation_id, repetitions=1, **kwargs):
-        results = run_scenario_repetitions(
-            config, scenario, evaluation_id, repetitions, **kwargs
-        )
-        instrumented = []
-        for result in results:
-            emitted = (result.output or {}).get("runtime_events", [])
-            events = [
-                ExecutionEvent.model_validate({
-                    **event,
-                    "event_id": f"evt_{result.execution_id}_{index}",
-                    "execution_id": result.execution_id,
-                    "scenario_id": result.scenario_id,
-                    "repetition_number": result.repetition_number,
-                    "timestamp": result.completed_at or datetime.now(UTC),
-                })
-                for index, event in enumerate(emitted, 1)
-            ]
-            instrumented.append(result.model_copy(update={"events": [*result.events, *events]}))
-        return instrumented
-
-    monkeypatch.setattr("agenteval.cli.evaluation.run_scenario_repetitions", run)
 
 
 @pytest.fixture

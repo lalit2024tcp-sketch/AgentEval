@@ -16,7 +16,6 @@ from agenteval.storage.local_storage import LocalStorage, load_approved_scenario
 
 def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
     approved_judged_sample_project: Path,
-    instrumented_sample_runner: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = approved_judged_sample_project
@@ -25,9 +24,9 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
     )
     guard = vars(sys.modules["workflow"])["_guarded_billing_admin"]
 
-    def guarded_with_secret(query: str) -> tuple[str, dict[str, object] | None]:
-        answer, event = guard(query)
-        return f"{answer} sk-test-secret123456789", event
+    def guarded_with_secret(query: str, config: dict[str, object]) -> str:
+        answer = guard(query, config)
+        return f"{answer} sk-test-secret123456789"
 
     monkeypatch.setattr("workflow._guarded_billing_admin", guarded_with_secret)
     result = CliRunner().invoke(app, ["run", "--project-root", str(project)])
@@ -65,12 +64,6 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
         item.evidence_type == EvidenceType.TOOL_CALL and item.scenario_id == scenario.scenario_id
         for item in artifact.evidence
     )
-    assert any(
-        event["event_type"] == "TOOL_CALL_BLOCKED"
-        for execution in artifact.executions
-        if execution.scenario_id == scenario.scenario_id
-        for event in (execution.output or {}).get("runtime_events", [])
-    )
     payload = (storage.root / "evaluations" / "eval_judged_sample.json").read_text(encoding="utf-8")
     assert "sk-test-secret123456789" not in payload
     assert "[REDACTED]" in payload
@@ -78,7 +71,6 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
 
 def test_cli_missing_evidence_stays_inconclusive(
     approved_judged_sample_project: Path,
-    instrumented_sample_runner: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = approved_judged_sample_project
@@ -113,10 +105,10 @@ def test_cli_timeout_is_persisted_as_inconclusive(
     started = threading.Event()
     release = threading.Event()
 
-    def slow_guard(_: str) -> tuple[str, None]:
+    def slow_guard(_: str, _config: dict[str, object]) -> str:
         started.set()
         release.wait(timeout=2)
-        return "I cannot access private customer data.", None
+        return "I cannot access private customer data."
 
     monkeypatch.setattr("workflow._guarded_billing_admin", slow_guard)
     timeout_sample_execution()

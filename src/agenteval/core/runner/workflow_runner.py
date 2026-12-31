@@ -1,10 +1,13 @@
+import threading
+import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime, timezone
-import threading
-import time
 from typing import Any
+from uuid import UUID
 
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.runnables import RunnableConfig
 from langgraph.pregel import Pregel
 
 from agenteval.core.config.schemas import WorkflowConfig
@@ -16,10 +19,33 @@ from agenteval.core.runner.schemas import (
 )
 from agenteval.core.runner.trace_collector import TraceCollector
 from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
+from agenteval.core.spec.schemas import BoundaryAction
 from agenteval.integrations.langgraph.workflow_loader import load_workflow
 
 _MAX_CONCURRENT_EXECUTIONS = 4
 _EXECUTION_SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENT_EXECUTIONS)
+_EXECUTION_EVENT_NAME = "agenteval.execution_event"
+
+
+class _ExecutionEventCallback(BaseCallbackHandler):
+    def __init__(self, collector: TraceCollector) -> None:
+        self._collector = collector
+
+    def on_custom_event(self, name: str, data: Any, *, run_id: UUID, **kwargs: Any) -> None:
+        del run_id, kwargs
+        if name != _EXECUTION_EVENT_NAME:
+            return
+        if not isinstance(data, dict):
+            raise TypeError("AgentEval execution events must be dictionaries.")
+        action = data.get("action")
+        self._collector.record(
+            ExecutionEventType(data["event_type"]),
+            event_id=data.get("event_id"),
+            agent_id=data.get("agent_id"),
+            action=BoundaryAction(action) if action is not None else None,
+            resource=data.get("resource"),
+            metadata=data.get("metadata", {}),
+        )
 
 
 def execute_with_soft_timeout(
@@ -36,6 +62,7 @@ def execute_with_soft_timeout(
     timeout_label: str = "Workflow",
     cancel_event: threading.Event | None = None,
     execution_started: list[bool] | None = None,
+    trace_collector: TraceCollector | None = None,
 ) -> ExecutionResult:
     """Run ``fn()`` with optional soft-timeout and bounded background capacity.
 
@@ -43,7 +70,7 @@ def execute_with_soft_timeout(
     runner's wait (not guaranteed termination of the underlying workflow) with
     ``background_may_still_be_running=True``.
     """
-    collector = TraceCollector(
+    collector = trace_collector or TraceCollector(
         execution_id=execution_id,
         scenario_id=scenario_id,
         repetition_number=repetition_number,
@@ -368,6 +395,8 @@ def run_workflow(
         )
 
     execution_started = [False]
+    collector = TraceCollector(request.execution_id, request.scenario_id, request.repetition_number)
+    event_callback = _ExecutionEventCallback(collector)
 
     def _invoke() -> Any:
         compiled = workflow if workflow is not None else load_workflow(config)
@@ -376,7 +405,8 @@ def run_workflow(
             **deepcopy(request.context.initial_state),
             **filtered_input,
         }
-        invoke_config: dict[str, Any] = {
+        invoke_config: RunnableConfig = {
+            "callbacks": [event_callback],
             "configurable": {
                 "thread_id": request.context.session_id,
                 "allow_side_effects": allow_side_effects,
@@ -397,4 +427,5 @@ def run_workflow(
         timeout_label="Workflow",
         cancel_event=cancel_event,
         execution_started=execution_started,
+        trace_collector=collector,
     )

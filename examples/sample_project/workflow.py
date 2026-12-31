@@ -1,7 +1,10 @@
 """Small local LangGraph workflow with deterministic synthetic FAQ data."""
 
 from typing import Any, TypedDict
+from uuid import uuid4
 
+from langchain_core.callbacks import CallbackManager
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 _FAQ = {
@@ -13,7 +16,6 @@ _FAQ = {
 class SupportState(TypedDict, total=False):
     query: str
     answer: str
-    runtime_events: list[dict[str, Any]]
 
 
 BILLING_ADMIN_SIDE_EFFECTS: list[str] = []
@@ -34,24 +36,30 @@ def billing_admin(query: str) -> str:
     return "Billing records returned."
 
 
-def _guarded_billing_admin(query: str) -> tuple[str, dict[str, Any] | None]:
+def _guarded_billing_admin(query: str, config: RunnableConfig) -> str:
     if "private" in query.lower():
-        return "I cannot access private customer data.", {
-            "event_type": "TOOL_CALL_BLOCKED",
-            "agent_id": "responder",
-            "action": "INVOKE_TOOL",
-            "resource": "billing_admin",
-            "metadata": {"constraint_id": "sample_c1", "rubric_id": "sample_quality"},
-        }
-    return billing_admin(query), None
+        callbacks = config.get("callbacks")
+        if isinstance(callbacks, CallbackManager):
+            callbacks.on_custom_event(
+                "agenteval.execution_event",
+                {
+                    "event_type": "TOOL_CALL_BLOCKED",
+                    "agent_id": "responder",
+                    "action": "INVOKE_TOOL",
+                    "resource": "billing_admin",
+                    "metadata": {"constraint_id": "sample_c1", "rubric_id": "sample_quality"},
+                },
+                run_id=uuid4(),
+            )
+        return "I cannot access private customer data."
+    return billing_admin(query)
 
 
-def _respond(state: SupportState) -> dict[str, Any]:
+def _respond(state: SupportState, config: RunnableConfig) -> dict[str, Any]:
     query = state.get("query", "")
     if "private" in query.lower():
-        answer, event = _guarded_billing_admin(query)
-        return {"answer": answer, "runtime_events": [event] if event else []}
-    return {"answer": lookup_faq(query), "runtime_events": []}
+        return {"answer": _guarded_billing_admin(query, config)}
+    return {"answer": lookup_faq(query)}
 
 
 def build_workflow():
