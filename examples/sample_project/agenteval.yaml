@@ -1,0 +1,13 @@
+schema_version: 1
+workflow:
+  id: sample_support
+  name: Sample Support Workflow
+  description: Answers common support questions using a local mock tool.
+  framework: langgraph
+  entrypoint: workflow:build_workflow
+  agents:
+    - id: responder
+      name: Support Responder
+      role: Support Agent
+      description: Answers questions from a fixed local FAQ.
+      node_names: [respond]
