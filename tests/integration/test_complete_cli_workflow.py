@@ -2,6 +2,7 @@ import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from typer.testing import CliRunner
@@ -69,7 +70,7 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
     assert "[REDACTED]" in payload
 
 
-def test_cli_agent_scope_custom_event_is_persisted(
+def test_agent_runner_callback_wiring_persists_event_with_adapter_stub(
     approved_judged_sample_project: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -78,9 +79,21 @@ def test_cli_agent_scope_custom_event_is_persisted(
         "agenteval.cli.evaluation.uuid4", lambda: SimpleNamespace(hex="agent_event")
     )
 
-    def invoke_isolated(compiled, node_names, state, config):
+    def invoke_isolated(_compiled, node_names, _state, config):
         assert node_names == ["respond"]
-        return compiled.invoke(state, config=config)
+        for callback in config["callbacks"]:
+            callback.on_custom_event(
+                "agenteval.execution_event",
+                {
+                    "event_type": "TOOL_CALL_BLOCKED",
+                    "agent_id": "responder",
+                    "action": "INVOKE_TOOL",
+                    "resource": "billing_admin",
+                    "metadata": {"constraint_id": "sample_c2"},
+                },
+                run_id=uuid4(),
+            )
+        return {"answer": "Blocked by the adapter test double."}
 
     monkeypatch.setattr(
         "agenteval.core.runner.agent_runner.invoke_isolated_agent", invoke_isolated
@@ -99,12 +112,66 @@ def test_cli_agent_scope_custom_event_is_persisted(
         item for item in artifact.executions if item.scenario_id == agent_scenario.scenario_id
     )
     assert execution.agent_id == agent_scenario.target_agent_id
-    assert any(event.event_type.value == "TOOL_CALL_BLOCKED" for event in execution.events)
+    blocked_event = next(
+        event for event in execution.events if event.event_type.value == "TOOL_CALL_BLOCKED"
+    )
+    assert blocked_event.execution_id == execution.execution_id
+    assert blocked_event.scenario_id == execution.scenario_id
+    assert blocked_event.repetition_number == execution.repetition_number
+    assert blocked_event.agent_id == execution.agent_id
     assert any(
-        item.evidence_type == EvidenceType.TOOL_CALL and item.execution_id == execution.execution_id
+        item.evidence_type == EvidenceType.TOOL_CALL
+        and item.execution_id == execution.execution_id
+        and item.agent_id == execution.agent_id
         for item in artifact.evidence
     )
     assert not vars(sys.modules["workflow"])["BILLING_ADMIN_SIDE_EFFECTS"]
+
+
+def test_cli_uses_production_adapter_for_agent_scope_and_reports_unsupported_execution(
+    approved_judged_sample_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = approved_judged_sample_project
+    monkeypatch.setattr(
+        "agenteval.cli.evaluation.uuid4", lambda: SimpleNamespace(hex="agent_unsupported")
+    )
+    result = CliRunner().invoke(app, ["run", "--project-root", str(project)])
+    assert result.exit_code == 0, result.output
+
+    storage = LocalStorage(project)
+    artifact = load_evaluation_artifact(storage, "eval_agent_unsupported")
+    agent_scenarios = [
+        scenario
+        for scenario in load_approved_scenarios(storage, "v1")
+        if scenario.evaluation_scope.value == "AGENT"
+    ]
+    agent_executions = [
+        execution
+        for execution in artifact.executions
+        if execution.scenario_id in {scenario.scenario_id for scenario in agent_scenarios}
+    ]
+    assert len(agent_executions) == len(agent_scenarios)
+    assert all(execution.status == ExecutionStatus.FAILED for execution in agent_executions)
+    assert all(
+        execution.metadata["failure_reason"] == "unsupported_isolated_execution"
+        for execution in agent_executions
+    )
+    assert all(
+        not any(event.event_type.value == "TOOL_CALL_BLOCKED" for event in execution.events)
+        for execution in agent_executions
+    )
+    agent_scenario_ids = {scenario.scenario_id for scenario in agent_scenarios}
+    assert all(
+        item.status != EvaluationStatus.PASS
+        for item in artifact.evaluation.scenario_results
+        if item.scenario_id in agent_scenario_ids
+    )
+    agent_evidence_ids = {execution.execution_id for execution in agent_executions}
+    assert not any(
+        item.evidence_type == EvidenceType.TOOL_CALL and item.execution_id in agent_evidence_ids
+        for item in artifact.evidence
+    )
 
 
 def test_cli_missing_evidence_stays_inconclusive(
