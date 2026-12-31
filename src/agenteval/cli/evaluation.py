@@ -36,7 +36,7 @@ def run_evaluation(
     config = load_and_validate_config(config_path or project_root / "agenteval.yaml")
     if config != baseline.config:
         raise ConfigurationError("Configuration differs from the approved baseline. Run init to approve a new version.")
-    workflow = load_workflow(config.workflow)
+    workflow = load_workflow(config.workflow, project_root=project_root)
     map_agents_to_nodes(config.workflow, discover_nodes(workflow))
     evaluation_id = f"eval_{uuid4().hex}"
     settings = EvaluationConfig(
