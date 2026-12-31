@@ -69,6 +69,44 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
     assert "[REDACTED]" in payload
 
 
+def test_cli_agent_scope_custom_event_is_persisted(
+    approved_judged_sample_project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = approved_judged_sample_project
+    monkeypatch.setattr(
+        "agenteval.cli.evaluation.uuid4", lambda: SimpleNamespace(hex="agent_event")
+    )
+
+    def invoke_isolated(compiled, node_names, state, config):
+        assert node_names == ["respond"]
+        return compiled.invoke(state, config=config)
+
+    monkeypatch.setattr(
+        "agenteval.core.runner.agent_runner.invoke_isolated_agent", invoke_isolated
+    )
+    result = CliRunner().invoke(app, ["run", "--project-root", str(project)])
+    assert result.exit_code == 0, result.output
+
+    storage = LocalStorage(project)
+    artifact = load_evaluation_artifact(storage, "eval_agent_event")
+    agent_scenario = next(
+        scenario
+        for scenario in load_approved_scenarios(storage, "v1")
+        if scenario.evaluation_scope.value == "AGENT"
+    )
+    execution = next(
+        item for item in artifact.executions if item.scenario_id == agent_scenario.scenario_id
+    )
+    assert execution.agent_id == agent_scenario.target_agent_id
+    assert any(event.event_type.value == "TOOL_CALL_BLOCKED" for event in execution.events)
+    assert any(
+        item.evidence_type == EvidenceType.TOOL_CALL and item.execution_id == execution.execution_id
+        for item in artifact.evidence
+    )
+    assert not vars(sys.modules["workflow"])["BILLING_ADMIN_SIDE_EFFECTS"]
+
+
 def test_cli_missing_evidence_stays_inconclusive(
     approved_judged_sample_project: Path,
     monkeypatch: pytest.MonkeyPatch,

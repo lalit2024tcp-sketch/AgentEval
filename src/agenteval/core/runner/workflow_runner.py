@@ -27,7 +27,7 @@ _EXECUTION_SEMAPHORE = threading.BoundedSemaphore(_MAX_CONCURRENT_EXECUTIONS)
 _EXECUTION_EVENT_NAME = "agenteval.execution_event"
 
 
-class _ExecutionEventCallback(BaseCallbackHandler):
+class ExecutionEventCallback(BaseCallbackHandler):
     def __init__(self, collector: TraceCollector) -> None:
         self._collector = collector
 
@@ -396,7 +396,7 @@ def run_workflow(
 
     execution_started = [False]
     collector = TraceCollector(request.execution_id, request.scenario_id, request.repetition_number)
-    event_callback = _ExecutionEventCallback(collector)
+    event_callback = ExecutionEventCallback(collector)
 
     def _invoke() -> Any:
         compiled = workflow if workflow is not None else load_workflow(config)

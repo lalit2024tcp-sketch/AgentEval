@@ -1,6 +1,6 @@
+import threading
 from copy import deepcopy
 from datetime import datetime, timezone
-import threading
 from typing import Any
 
 from langgraph.pregel import Pregel
@@ -8,7 +8,8 @@ from langgraph.pregel import Pregel
 from agenteval.core.config.schemas import WorkflowConfig
 from agenteval.core.runner.context_manager import prepare_execution_request
 from agenteval.core.runner.schemas import ExecutionResult, ExecutionStatus
-from agenteval.core.runner.workflow_runner import execute_with_soft_timeout
+from agenteval.core.runner.trace_collector import TraceCollector
+from agenteval.core.runner.workflow_runner import ExecutionEventCallback, execute_with_soft_timeout
 from agenteval.core.scenarios.schemas import EvaluationScope, Scenario
 from agenteval.integrations.langgraph.adapter import (
     IsolatedAgentUnsupportedError,
@@ -68,6 +69,8 @@ def run_agent(
         )
 
     execution_started = [False]
+    collector = TraceCollector(request.execution_id, request.scenario_id, request.repetition_number)
+    event_callback = ExecutionEventCallback(collector)
 
     def _invoke() -> Any:
         compiled = workflow if workflow is not None else load_workflow(config)
@@ -81,6 +84,7 @@ def run_agent(
             **filtered_input,
         }
         invoke_config: dict[str, Any] = {
+            "callbacks": [event_callback],
             "configurable": {
                 "thread_id": request.context.session_id,
                 "allow_side_effects": allow_side_effects,
@@ -102,6 +106,7 @@ def run_agent(
         timeout_label="Agent",
         cancel_event=cancel_event,
         execution_started=execution_started,
+        trace_collector=collector,
     )
     if (
         result.status == ExecutionStatus.FAILED
