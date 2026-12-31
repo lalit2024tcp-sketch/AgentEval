@@ -109,7 +109,7 @@ def test_run_command_invokes_evaluation(monkeypatch: object, tmp_path: Path) -> 
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(
         "agenteval.cli.commands.run_evaluation",
-        lambda *args: calls.append(args),
+        lambda *args, **kwargs: calls.append((*args, kwargs)),
     )
     result = runner.invoke(app, ["run", "--project-root", str(tmp_path), "--repetitions", "2"])
     assert result.exit_code == 0

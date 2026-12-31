@@ -20,6 +20,7 @@ def run_scenario_repetitions(
     allow_side_effects: bool = False,
     workflow: Pregel[Any, Any, Any, Any] | None = None,
     cancel_event: threading.Event | None = None,
+    capture_full_io: bool = False,
 ) -> list[ExecutionResult]:
     """Execute a scenario sequentially for ``repetitions`` isolated runs."""
     if repetitions < 1:
@@ -38,6 +39,7 @@ def run_scenario_repetitions(
                 allow_side_effects=allow_side_effects,
                 workflow=workflow,
                 cancel_event=cancel_event,
+                capture_full_io=capture_full_io,
             )
         )
     return results

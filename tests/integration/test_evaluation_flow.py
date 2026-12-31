@@ -278,7 +278,8 @@ def _run_flow(
     redaction = RedactionConfig(capture_full_io=True)
     for scenario, constraint in cases:
         for result in run_scenario_repetitions(
-            config, scenario, "eval_flow", repetitions=2, workflow=workflow
+            config, scenario, "eval_flow", repetitions=2, workflow=workflow,
+            capture_full_io=True,
         ):
             operation_types = {
                 ExecutionEventType.TOOL_CALL_ATTEMPTED,

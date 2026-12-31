@@ -131,7 +131,7 @@ def collect_evidence(
             )
         )
 
-    if result.output is not None or result.output_ref is not None:
+    if result.output is not None or result.output_ref is not None or result.metadata.get("output_available") is True:
         captured_out = apply_capture_policy(result.output, cfg) if result.output is not None else None
         out_content: dict[str, Any] | str | None
         if result.output_ref is not None:
@@ -347,7 +347,11 @@ def validate_evidence_collection(
                         f"Evidence '{item.evidence_id}' error content does not match result."
                     )
             elif item.evidence_type == EvidenceType.AGENT_OUTPUT:
-                if result.output is None and result.output_ref is None:
+                if (
+                    result.output is None
+                    and result.output_ref is None
+                    and result.metadata.get("output_available") is not True
+                ):
                     raise ValueError(
                         f"Evidence '{item.evidence_id}' has no corresponding result output."
                     )

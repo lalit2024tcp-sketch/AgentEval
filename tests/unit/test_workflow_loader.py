@@ -46,6 +46,29 @@ def test_load_workflow_success(monkeypatch: pytest.MonkeyPatch) -> None:
     assert isinstance(workflow, Pregel)
 
 
+def test_workflow_node_can_import_sibling_module_at_runtime(tmp_path) -> None:
+    (tmp_path / "sibling_value.py").write_text("VALUE = 'loaded'\n", encoding="utf-8")
+    (tmp_path / "runtime_workflow.py").write_text(
+        "from langgraph.graph import END, START, StateGraph\n"
+        "def node(state):\n"
+        "    from sibling_value import VALUE\n"
+        "    return {'answer': VALUE}\n"
+        "def build():\n"
+        "    graph = StateGraph(dict)\n"
+        "    graph.add_node('node', node)\n"
+        "    graph.add_edge(START, 'node')\n"
+        "    graph.add_edge('node', END)\n"
+        "    return graph.compile()\n",
+        encoding="utf-8",
+    )
+    config = _workflow_config("runtime_workflow:build")
+
+    workflow = load_workflow(config, project_root=tmp_path)
+
+    assert workflow.invoke({}) == {"answer": "loaded"}
+    assert str(tmp_path.resolve()) in sys.path
+
+
 def test_load_workflow_missing_module() -> None:
     with pytest.raises(IntegrationError, match="Failed to import workflow module"):
         load_workflow(_workflow_config("nonexistent_module_xyz:build"))

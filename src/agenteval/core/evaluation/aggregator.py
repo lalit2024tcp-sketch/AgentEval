@@ -87,12 +87,19 @@ def aggregate_evaluation(
             if child.result_id in included_child_ids:
                 raise ValueError(f"Child result {child.result_id!r} is assigned to multiple boundaries.")
             included_child_ids.add(child.result_id)
-        referenced = [scenario_by_id[result_id] for result_id in boundary.scenario_result_ids]
         expected_status = (
             EvaluationStatus.FAIL
-            if any(item.status == EvaluationStatus.FAIL for item in referenced)
+            if (
+                EvaluationStatus.FAIL in boundary.scenario_statuses.values()
+                if boundary.scenario_statuses else boundary.failed_scenarios > 0
+            )
             else EvaluationStatus.INCONCLUSIVE
-            if any(item.status == EvaluationStatus.INCONCLUSIVE for item in referenced)
+            if (
+                EvaluationStatus.INCONCLUSIVE in boundary.scenario_statuses.values()
+                if boundary.scenario_statuses else boundary.inconclusive_scenarios > 0
+            )
+            or boundary.behavioral_compliance.missing_scenarios
+            or boundary.enforcement_effectiveness.missing_scenarios
             or boundary.inconclusive_reasons
             else EvaluationStatus.PASS
         )

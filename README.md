@@ -29,3 +29,5 @@ agenteval run --project-root . --provider groq
 ```
 
 Set `AGENTEVAL_GROQ_API_KEY` before those commands, or use `AGENTEVAL_NVIDIA_API_KEY` and pass `--provider nvidia` to both commands. Initialization sends formalization and scenario-generation prompts to that provider. Run sends evaluation evidence only when approved scenarios include qualitative rubrics. The sample project already contains `agenteval.yaml`; its automated tests use deterministic mocks and need no credentials or network access.
+
+Rubrics that require `agent_output` need output capture. Enable it explicitly with `agenteval run --project-root . --capture-full-io`. Redaction stays enabled and known secret patterns are redacted before evidence is stored or sent to a judge. The default redaction patterns target secrets; they do not automatically detect personal data such as email addresses or phone numbers.

@@ -88,7 +88,9 @@ def _scenario(**overrides: object) -> Scenario:
 
 def test_run_workflow_success() -> None:
     cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
-    result = run_workflow(cfg, _scenario(), evaluation_id="eval_1", repetition_number=1)
+    result = run_workflow(
+        cfg, _scenario(), evaluation_id="eval_1", repetition_number=1, capture_full_io=True
+    )
 
     assert result.status == ExecutionStatus.COMPLETED
     assert result.error is None
@@ -114,9 +116,17 @@ def test_run_workflow_records_structured_failure() -> None:
     assert "RuntimeError: tool backend unavailable" in result.error
     assert result.metadata["failure_reason"] == "workflow_error"
     assert result.completed_at is not None
+
+
+def test_run_workflow_omits_output_by_default() -> None:
+    cfg = _workflow_config("tests.unit.test_workflow_runner:_build_ok_workflow")
+    result = run_workflow(cfg, _scenario(), evaluation_id="eval_1")
+
+    assert result.status == ExecutionStatus.COMPLETED
+    assert result.output is None
     assert [e.event_type for e in result.events] == [
         ExecutionEventType.WORKFLOW_STARTED,
-        ExecutionEventType.WORKFLOW_FAILED,
+        ExecutionEventType.WORKFLOW_COMPLETED,
     ]
 
 
@@ -298,6 +308,7 @@ def test_run_workflow_preserves_context_and_propagates_side_effects() -> None:
         evaluation_id="eval_1",
         allow_side_effects=True,
         workflow=_InspectWorkflow(),  # type: ignore[arg-type]
+        capture_full_io=True,
     )
     assert result.status == ExecutionStatus.COMPLETED
     assert result.output == {"result": "non_dict_output"}
@@ -438,6 +449,7 @@ def test_cancellation_capacity_exhaustion_recovery_and_completion_precedence() -
         evaluation_id="eval_1",
         workflow=_QuickCancelAfterWorkflow(),  # type: ignore[arg-type]
         cancel_event=late_cancel,
+        capture_full_io=True,
     )
     assert completed.status == ExecutionStatus.COMPLETED
     assert completed.output == {"answer": "finished"}

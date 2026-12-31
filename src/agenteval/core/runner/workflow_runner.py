@@ -63,6 +63,7 @@ def execute_with_soft_timeout(
     cancel_event: threading.Event | None = None,
     execution_started: list[bool] | None = None,
     trace_collector: TraceCollector | None = None,
+    capture_full_io: bool = False,
 ) -> ExecutionResult:
     """Run ``fn()`` with optional soft-timeout and bounded background capacity.
 
@@ -291,11 +292,11 @@ def execute_with_soft_timeout(
             repetition_number=repetition_number,
             agent_id=agent_id,
             status=ExecutionStatus.COMPLETED,
-            output=output,
+            output=output if capture_full_io else None,
             started_at=started_at,
             completed_at=completed_at,
             events=collector.events,
-            metadata={"allow_side_effects": allow_side_effects},
+            metadata={"allow_side_effects": allow_side_effects, "output_available": True},
         )
     except CancelledError:
         completed_at = datetime.now(timezone.utc)
@@ -366,6 +367,7 @@ def run_workflow(
     allow_side_effects: bool = False,
     workflow: Pregel[Any, Any, Any, Any] | None = None,
     cancel_event: threading.Event | None = None,
+    capture_full_io: bool = False,
 ) -> ExecutionResult:
     """Execute a compiled LangGraph workflow for a single scenario repetition.
 
@@ -428,4 +430,5 @@ def run_workflow(
         cancel_event=cancel_event,
         execution_started=execution_started,
         trace_collector=collector,
+        capture_full_io=capture_full_io,
     )

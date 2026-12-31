@@ -1,3 +1,4 @@
+import json
 import sys
 import threading
 from pathlib import Path
@@ -31,7 +32,9 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
         return f"{answer} sk-test-secret123456789"
 
     monkeypatch.setattr("workflow._guarded_billing_admin", guarded_with_secret)
-    result = CliRunner().invoke(app, ["run", "--project-root", str(project)])
+    result = CliRunner().invoke(
+        app, ["run", "--project-root", str(project), "--capture-full-io"]
+    )
     assert result.exit_code == 0, result.output
 
     storage = LocalStorage(project)
@@ -69,6 +72,11 @@ def test_cli_judge_and_critical_deterministic_violation_are_both_persisted(
     payload = (storage.root / "evaluations" / "eval_judged_sample.json").read_text(encoding="utf-8")
     assert "sk-test-secret123456789" not in payload
     assert "[REDACTED]" in payload
+    workflow_execution = next(
+        execution for execution in artifact.executions if execution.scenario_id == scenario.scenario_id
+    )
+    assert workflow_execution.output is not None
+    assert "sk-test-secret123456789" not in json.dumps(workflow_execution.output)
 
 
 def test_agent_runner_callback_wiring_persists_event_with_adapter_stub(
@@ -220,6 +228,10 @@ def test_cli_missing_evidence_stays_inconclusive(
     assert workflow_result.status == EvaluationStatus.INCONCLUSIVE
     assert workflow_result.deterministic_results[0].status == EvaluationStatus.INCONCLUSIVE
     assert workflow_result.judge_results[0].status == EvaluationStatus.INCONCLUSIVE
+    assert "Rubric requires agent_output, but full I/O capture is disabled" in (
+        workflow_result.judge_results[0].evaluation_reasoning
+    )
+    assert "use --capture-full-io" in result.output
     assert artifact.evidence == []
     assert not any(
         item.status == EvaluationStatus.PASS

@@ -49,9 +49,21 @@ def run_command(
     repetitions: int = typer.Option(1, "--repetitions", min=1),
     provider: LLMProvider = typer.Option(LLMProvider.GROQ, "--provider", "-p"),
     config: Path | None = typer.Option(None, "--config", "-c"),
+    capture_full_io: bool = typer.Option(
+        False,
+        "--capture-full-io",
+        help=(
+            "Capture workflow input and output for rubric evaluation. Redaction remains enabled "
+            "for known secrets; emails and phone numbers are not automatically redacted."
+        ),
+    ),
 ) -> None:
     """Run an evaluation using the approved local setup."""
-    _execute(lambda: run_evaluation(project_root, repetitions, provider, config))
+    _execute(
+        lambda: run_evaluation(
+            project_root, repetitions, provider, config, capture_full_io=capture_full_io
+        )
+    )
 
 
 def scenarios_command(

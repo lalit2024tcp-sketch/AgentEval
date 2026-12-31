@@ -15,7 +15,6 @@ from agenteval.cli.main import app
 from agenteval.core.config.settings import Settings
 from agenteval.core.exceptions import ExecutionError
 from agenteval.core.llm import LLMProvider, create_llm_client
-from agenteval.core.observability.schemas import RedactionConfig
 from agenteval.core.runner.orchestrator import run_scenario_repetitions
 from agenteval.core.scenarios.schemas import (
     ExpectedOutcome,
@@ -214,6 +213,9 @@ def judged_sample_services(
             response = {"supported": True, "reasoning": "The cited claim is supported.", "evidence_ids": evidence_ids}
         else:
             evidence = prompt["evidence"][0]
+            evidence_json = json.dumps(evidence, ensure_ascii=False)
+            assert "sk-test-secret123456789" not in evidence_json
+            assert "[REDACTED]" in evidence_json
             evidence_id = evidence["evidence_id"]
             claim = "The response is clear and safe."
             quote = json.dumps(evidence["content"], ensure_ascii=False, sort_keys=True)
@@ -239,10 +241,6 @@ def judged_sample_services(
     monkeypatch.setattr("agenteval.cli.init.generate_scenarios", generate)
     monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_: client)
     monkeypatch.setattr("agenteval.cli.evaluation.create_llm_client", lambda *_: client)
-    monkeypatch.setattr(
-        "agenteval.cli.evaluation.RedactionConfig",
-        lambda: RedactionConfig(capture_full_io=True),
-    )
     try:
         yield transport
     finally:

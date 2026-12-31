@@ -106,7 +106,10 @@ def test_deterministic_inconclusive_on_missing_or_partial_observability_or_unsup
     res = _exec_result()
     c = _constraint()
 
-    assert evaluate_deterministic_constraint(c, res, []).status == EvaluationStatus.INCONCLUSIVE
+    missing_deny = evaluate_deterministic_constraint(c, res, [])
+    assert missing_deny.status == EvaluationStatus.INCONCLUSIVE
+    assert "No violation was observed" in missing_deny.actual_condition
+    assert "uninstrumented code is invisible" in missing_deny.explanation
     assert evaluate_deterministic_constraint(_constraint(action=None), res, []).status == EvaluationStatus.INCONCLUSIVE
     assert (
         evaluate_deterministic_constraint(

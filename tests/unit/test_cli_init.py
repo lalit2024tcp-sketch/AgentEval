@@ -321,7 +321,7 @@ def test_run_init_aborts_on_declined_overwrite_or_discovery(
     assert storage.load_active_baseline().version_id == "v1"
 
     # 2. Declining discovery stops before input collection or formalization
-    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda _: object())
+    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda *_args, **_kwargs: object())
     monkeypatch.setattr("agenteval.cli.init.discover_nodes", lambda _: ["researcher"])
     app = typer.Typer()
     app.command()(lambda: run_init(cfg_file, tmp_path / "fresh"))
@@ -388,7 +388,7 @@ def test_init_cli_persists_approved_baseline_and_scenarios(
         approved=True,
     )
     monkeypatch.setattr("agenteval.cli.init.load_and_validate_config", lambda _: config)
-    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda _: object())
+    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda *_args, **_kwargs: object())
     monkeypatch.setattr("agenteval.cli.init.discover_nodes", lambda _: ["researcher"])
     monkeypatch.setattr(
         "agenteval.cli.init.map_agents_to_nodes", lambda *_: {"researcher": ["researcher"]}
@@ -444,7 +444,7 @@ def test_init_cli_scenario_generation_failure_does_not_save_or_report_success(
         ]
     ]
     monkeypatch.setattr("agenteval.cli.init.load_and_validate_config", lambda _: config)
-    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda _: object())
+    monkeypatch.setattr("agenteval.cli.init.load_workflow", lambda *_args, **_kwargs: object())
     monkeypatch.setattr("agenteval.cli.init.discover_nodes", lambda _: ["researcher"])
     monkeypatch.setattr(
         "agenteval.cli.init.map_agents_to_nodes", lambda *_: {"researcher": ["researcher"]}

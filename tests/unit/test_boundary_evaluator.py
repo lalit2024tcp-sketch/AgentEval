@@ -170,7 +170,7 @@ def test_workflow_boundary_filters_unrelated_results_and_counts_each_repetition(
     assert (result.total_scenarios, result.passed_scenarios, result.failed_scenarios, result.inconclusive_scenarios) == (3, 1, 1, 1)
     assert {item.constraint_id for item in result.constraint_results} == {"c_1", "c_2"}
     assert [item.rubric_id for item in result.rubric_results] == ["r_1"]
-    assert result.failure_reasons == ["Scenario failed.", "FAIL constraint result."]
+    assert result.failure_reasons == ["FAIL constraint result."]
     report = EvaluationReport(
         evaluation_id="eval_1",
         workflow_id="wf_1",
@@ -232,7 +232,7 @@ def test_agent_boundary_checks_owner_and_keeps_inconclusive_status():
     assert result.boundary_type == BoundaryType.TOOL
     assert result.status == EvaluationStatus.INCONCLUSIVE
     assert result.inconclusive_scenarios == result.total_scenarios == 1
-    assert "Scenario inconclusive." in result.inconclusive_reasons
+    assert "INCONCLUSIVE constraint result." in result.inconclusive_reasons
     assert result.failed_scenarios == 0
     assert result.behavioral_compliance.status == EvaluationStatus.INCONCLUSIVE
 
@@ -297,8 +297,60 @@ def test_mixed_boundary_scenario_criteria_are_rejected():
         constraints=[_constraint("c_a", "b_a")],
     )
     mixed = _scenario("sc_mixed", boundary_id=None, constraint_ids=["c_a", "c_b"])
-    with pytest.raises(ValueError, match="mixes criteria"):
+    with pytest.raises(ValueError, match="unknown constraint or rubric"):
         evaluate_boundary(boundary, [mixed], [], evaluation_id="eval_1")
+
+
+def test_shared_scenario_scores_each_boundary_from_its_own_criteria():
+    boundary_a = BoundarySpecification(
+        boundary_id="b_a",
+        boundary_type=BoundaryType.DATA,
+        description="Boundary A.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_a", "b_a")],
+    )
+    boundary_b = BoundarySpecification(
+        boundary_id="b_b",
+        boundary_type=BoundaryType.SYSTEM,
+        description="Boundary B.",
+        scope=BoundaryScope.WORKFLOW,
+        constraints=[_constraint("c_b", "b_b")],
+    )
+    scenario = _scenario("sc_shared", boundary_id=None, constraint_ids=["c_a", "c_b"])
+    parent = _scenario_result(
+        scenario, status=EvaluationStatus.FAIL, constraints=["c_a", "c_b"]
+    )
+    passing, failing = parent.deterministic_results
+    passing = passing.model_copy(update={"status": EvaluationStatus.PASS})
+    result = parent.model_copy(update={
+        "deterministic_results": [passing, failing],
+        "failure_reasons": ["Boundary B failed."],
+        "enforcement_effectiveness": EvaluationStatus.INCONCLUSIVE,
+        "enforcement_results_by_constraint": {
+            "c_a": EvaluationStatus.PASS,
+            "c_b": EvaluationStatus.FAIL,
+        },
+    })
+
+    scored_a = evaluate_boundary(
+        boundary_a,
+        [scenario],
+        [result],
+        evaluation_id="eval_1",
+        known_constraints=boundary_a.constraints + boundary_b.constraints,
+    )
+    scored_b = evaluate_boundary(
+        boundary_b,
+        [scenario],
+        [result],
+        evaluation_id="eval_1",
+        known_constraints=boundary_a.constraints + boundary_b.constraints,
+    )
+
+    assert scored_a.status == EvaluationStatus.PASS
+    assert [item.constraint_id for item in scored_a.constraint_results] == ["c_a"]
+    assert scored_b.status == EvaluationStatus.FAIL
+    assert [item.constraint_id for item in scored_b.constraint_results] == ["c_b"]
 
 
 def test_child_fail_and_inconclusive_cannot_be_hidden_by_parent_pass():

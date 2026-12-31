@@ -86,6 +86,13 @@ class LLMClient:
         temperature: float = 0.0,
     ) -> tuple[T, str]:
         """Return a validated structured response and its original provider content."""
+        schema = json.dumps(response_model.model_json_schema(), ensure_ascii=False, indent=2)
+        system_prompt = (
+            f"{system_prompt.rstrip()}\n\n"
+            "Return a JSON object that follows this response schema. Include all required "
+            "fields and use the declared field types and enum values:\n"
+            f"{schema}"
+        )
         payload = {
             "model": self.model,
             "messages": [

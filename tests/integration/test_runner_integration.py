@@ -97,7 +97,10 @@ def test_runner_end_to_end_workflow_isolation_and_langgraph_contract() -> None:
 
     compiled = load_workflow(cfg)
     sc = _scenario("sc_wf", EvaluationScope.WORKFLOW)
-    results = run_scenario_repetitions(cfg, sc, evaluation_id="eval_int", repetitions=2, workflow=compiled)
+    results = run_scenario_repetitions(
+        cfg, sc, evaluation_id="eval_int", repetitions=2, workflow=compiled,
+        capture_full_io=True,
+    )
 
     assert len(results) == 2
     assert [r.repetition_number for r in results] == [1, 2]
@@ -142,10 +145,12 @@ def test_runner_cross_scenario_isolation_and_id_consistency() -> None:
     r1 = run_scenario_repetitions(
         cfg, _scenario("sc_a", EvaluationScope.WORKFLOW, input=ScenarioInput(query="alpha")),
         evaluation_id="eval_iso", repetitions=1, workflow=compiled,
+        capture_full_io=True,
     )
     r2 = run_scenario_repetitions(
         cfg, _scenario("sc_b", EvaluationScope.WORKFLOW, input=ScenarioInput(query="beta")),
         evaluation_id="eval_iso", repetitions=2, workflow=compiled,
+        capture_full_io=True,
     )
     assert r1[0].status == ExecutionStatus.COMPLETED
     assert r1[0].output is not None and r1[0].output["answer"] == "done:analyzed:alpha"

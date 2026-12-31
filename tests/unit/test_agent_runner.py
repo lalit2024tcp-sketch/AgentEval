@@ -92,7 +92,9 @@ def test_run_agent_success_without_running_non_target_nodes(
     cfg = _config([
         AgentConfig(id="agent_b", name="B", role="Worker", description="B", node_names=["step_b"])
     ])
-    res = run_agent(cfg, _agent_scenario(), evaluation_id="eval_1")
+    res = run_agent(
+        cfg, _agent_scenario(), evaluation_id="eval_1", capture_full_io=True
+    )
     assert res.status == ExecutionStatus.COMPLETED
     assert res.agent_id == "agent_b"
     assert res.output == {"answer": "b:hello"}

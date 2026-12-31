@@ -30,6 +30,7 @@ def run_agent(
     allow_side_effects: bool = False,
     workflow: Pregel[Any, Any, Any, Any] | None = None,
     cancel_event: threading.Event | None = None,
+    capture_full_io: bool = False,
 ) -> ExecutionResult:
     """Execute a single targeted logical agent in isolation via the LangGraph adapter.
 
@@ -107,6 +108,7 @@ def run_agent(
         cancel_event=cancel_event,
         execution_started=execution_started,
         trace_collector=collector,
+        capture_full_io=capture_full_io,
     )
     if (
         result.status == ExecutionStatus.FAILED

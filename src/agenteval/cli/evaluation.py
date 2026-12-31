@@ -28,7 +28,12 @@ from agenteval.storage.local_storage import LocalStorage, load_approved_scenario
 
 
 def run_evaluation(
-    project_root: Path, repetitions: int, provider: LLMProvider, config_path: Path | None = None
+    project_root: Path,
+    repetitions: int,
+    provider: LLMProvider,
+    config_path: Path | None = None,
+    *,
+    capture_full_io: bool = False,
 ) -> Path:
     storage = LocalStorage(project_root)
     baseline = storage.load_active_baseline()
@@ -44,6 +49,7 @@ def run_evaluation(
         workflow_id=baseline.specification.workflow_id,
         scenario_ids=[scenario.scenario_id for scenario in scenarios],
         repetitions=repetitions,
+        capture_full_io=capture_full_io,
     )
     typer.echo(f"Evaluating {baseline.version_id} with {len(scenarios)} approved scenarios.")
     started = datetime.now(UTC)
@@ -52,10 +58,15 @@ def run_evaluation(
         typer.echo(f"Executing {scenario.scenario_id} ({repetitions} repetition(s)).")
         executions.extend(
             run_scenario_repetitions(
-                config.workflow, scenario, evaluation_id, repetitions, workflow=workflow
+                config.workflow,
+                scenario,
+                evaluation_id,
+                repetitions,
+                workflow=workflow,
+                capture_full_io=capture_full_io,
             )
         )
-    policy = RedactionConfig()
+    policy = RedactionConfig(capture_full_io=capture_full_io)
     evidence = {
         result.execution_id: collect_evidence(result, policy) for result in executions
     }
@@ -64,6 +75,14 @@ def run_evaluation(
     )
     constraints = [c for item in baseline.formalization for c in item.atomic_constraints]
     rubrics = [r for item in baseline.formalization for r in item.evaluation_rubrics]
+    if not capture_full_io and any(
+        "agent_output" in {item.strip().lower() for item in rubric.evidence_required}
+        for rubric in rubrics
+    ):
+        typer.echo(
+            "Rubrics require agent_output, but full I/O capture is off. "
+            "Those judgments will be INCONCLUSIVE; use --capture-full-io to send redacted output to the judge."
+        )
     client = create_llm_client(provider) if any(s.rubric_ids for s in scenarios) else None
     scenario_results = [
         evaluate_scenario(
@@ -94,7 +113,14 @@ def run_evaluation(
         }) for boundary in boundaries
     ]
     boundary_results = [
-        evaluate_boundary(boundary, scenarios, scenario_results, evaluation_id=evaluation_id)
+        evaluate_boundary(
+            boundary,
+            scenarios,
+            scenario_results,
+            evaluation_id=evaluation_id,
+            known_constraints=constraints,
+            known_rubrics=rubrics,
+        )
         for boundary in boundaries
     ]
     report = generate_evaluation_report(

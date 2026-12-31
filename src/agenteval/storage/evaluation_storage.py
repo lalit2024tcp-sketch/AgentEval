@@ -76,7 +76,25 @@ def _sanitize_execution(
             "error": redact_value(execution.error, config)
             if execution.error is not None
             else None,
-            "metadata": apply_capture_policy(execution.metadata, config) or {},
+            "metadata": {
+                **(
+                    redact_value(
+                        {
+                            key: execution.metadata[key]
+                            for key in (
+                                "allow_side_effects",
+                                "failure_reason",
+                                "background_may_still_be_running",
+                                "execution_scope",
+                            )
+                            if key in execution.metadata
+                        },
+                        config,
+                    )
+                    or {}
+                ),
+                **({"output_available": True} if execution.metadata.get("output_available") is True else {}),
+            },
             "events": events,
         }
     )
@@ -130,6 +148,8 @@ def _scenario_belongs_to_boundary(
     constraints: set[str],
     rubrics: set[str],
     owner_agent_id: str | None,
+    known_constraints: set[str],
+    known_rubrics: set[str],
 ) -> bool:
     linked_constraints = constraints.intersection(scenario.constraint_ids)
     linked_rubrics = rubrics.intersection(scenario.rubric_ids)
@@ -140,7 +160,15 @@ def _scenario_belongs_to_boundary(
         raise ValueError(
             f"Scenario {scenario.scenario_id!r} boundary_id conflicts with boundary {boundary_id!r}."
         )
-    if not set(scenario.constraint_ids) <= constraints or not set(scenario.rubric_ids) <= rubrics:
+    if not set(scenario.constraint_ids) <= known_constraints or not set(
+        scenario.rubric_ids
+    ) <= known_rubrics:
+        raise ValueError(
+            f"Scenario {scenario.scenario_id!r} references unknown constraint or rubric IDs."
+        )
+    if scenario.boundary_id is not None and (
+        not set(scenario.constraint_ids) <= constraints or not set(scenario.rubric_ids) <= rubrics
+    ):
         raise ValueError(
             f"Scenario {scenario.scenario_id!r} mixes criteria from outside boundary {boundary_id!r}."
         )
@@ -161,14 +189,22 @@ def _scenario_belongs_to_boundary(
 def _validate_boundary_children(
     boundary_result: BoundaryEvaluationResult,
     referenced_results: Sequence[ScenarioEvaluationResult],
+    constraint_ids: set[str],
+    rubric_ids: set[str],
 ) -> None:
     authoritative_deterministic: dict[str, DeterministicEvaluationResult] = {}
     authoritative_judges: dict[str, LLMJudgeResult] = {}
     for scenario_result in referenced_results:
         authoritative_deterministic.update(
-            (child.result_id, child) for child in scenario_result.deterministic_results
+            (child.result_id, child)
+            for child in scenario_result.deterministic_results
+            if child.constraint_id in constraint_ids
         )
-        authoritative_judges.update((child.result_id, child) for child in scenario_result.judge_results)
+        authoritative_judges.update(
+            (child.result_id, child)
+            for child in scenario_result.judge_results
+            if child.rubric_id in rubric_ids
+        )
     actual_deterministic = {child.result_id: child for child in boundary_result.constraint_results}
     actual_judges = {child.result_id: child for child in boundary_result.rubric_results}
     if actual_deterministic != authoritative_deterministic or len(actual_deterministic) != len(
@@ -438,6 +474,8 @@ def _validate_evaluation_links(
                 boundary_constraints,
                 boundary_rubrics,
                 boundary_owners.get(boundary_result.boundary_id),
+                constraints,
+                rubrics,
             ):
                 raise ValueError(
                     f"Boundary result {boundary_result.result_id!r} references scenario "
@@ -468,7 +506,9 @@ def _validate_evaluation_links(
                 evidence_by_id,
                 owner=judge.result_id,
             )
-        _validate_boundary_children(boundary_result, referenced_results)
+        _validate_boundary_children(
+            boundary_result, referenced_results, boundary_constraints, boundary_rubrics
+        )
 
 
 def _load_and_validate(

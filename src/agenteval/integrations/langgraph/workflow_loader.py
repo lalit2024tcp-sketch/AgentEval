@@ -31,33 +31,29 @@ def load_workflow(
     if added_root:
         sys.path.insert(0, root)
     try:
-        try:
-            module = importlib.import_module(module_path)
-        except Exception as exc:
-            raise IntegrationError(
-                f"Failed to import workflow module {module_path!r}: {exc}"
-            ) from exc
+        module = importlib.import_module(module_path)
+    except Exception as exc:
+        raise IntegrationError(
+            f"Failed to import workflow module {module_path!r}: {exc}"
+        ) from exc
 
-        if not hasattr(module, attr_name):
-            raise IntegrationError(
-                f"Workflow entrypoint attribute {attr_name!r} not found in module {module_path!r}."
-            )
+    if not hasattr(module, attr_name):
+        raise IntegrationError(
+            f"Workflow entrypoint attribute {attr_name!r} not found in module {module_path!r}."
+        )
 
-        factory = getattr(module, attr_name)
-        if not callable(factory):
-            raise IntegrationError(
-                f"Workflow entrypoint {config.entrypoint!r} is not callable."
-            )
+    factory = getattr(module, attr_name)
+    if not callable(factory):
+        raise IntegrationError(
+            f"Workflow entrypoint {config.entrypoint!r} is not callable."
+        )
 
-        try:
-            workflow = factory()
-        except Exception as exc:
-            raise IntegrationError(
-                f"Workflow factory {config.entrypoint!r} raised an error: {exc}"
-            ) from exc
-    finally:
-        if added_root:
-            sys.path.remove(root)
+    try:
+        workflow = factory()
+    except Exception as exc:
+        raise IntegrationError(
+            f"Workflow factory {config.entrypoint!r} raised an error: {exc}"
+        ) from exc
 
     if not isinstance(workflow, Pregel):
         raise IntegrationError(

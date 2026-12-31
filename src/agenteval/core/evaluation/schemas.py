@@ -184,6 +184,7 @@ class ScenarioEvaluationResult(_StrictEvaluationModel):
     evidence_ids: list[NonEmptyStr] = Field(default_factory=list)
     behavioral_compliance: EvaluationStatus
     enforcement_effectiveness: EvaluationStatus | None = None
+    enforcement_results_by_constraint: dict[NonEmptyStr, EvaluationStatus] = Field(default_factory=dict)
     failure_reasons: list[NonEmptyStr] = Field(default_factory=list)
     inconclusive_reasons: list[NonEmptyStr] = Field(default_factory=list)
     completed_at: datetime
@@ -248,6 +249,9 @@ class BoundaryEvaluationResult(_StrictEvaluationModel):
     constraint_results: list[DeterministicEvaluationResult] = Field(default_factory=list)
     rubric_results: list[LLMJudgeResult] = Field(default_factory=list)
     scenario_result_ids: list[NonEmptyStr] = Field(default_factory=list)
+    scenario_statuses: dict[NonEmptyStr, EvaluationStatus] = Field(default_factory=dict)
+    behavioral_statuses: dict[NonEmptyStr, EvaluationStatus] = Field(default_factory=dict)
+    enforcement_statuses: dict[NonEmptyStr, EvaluationStatus | None] = Field(default_factory=dict)
     total_scenarios: int = Field(ge=0)
     passed_scenarios: int = Field(ge=0)
     failed_scenarios: int = Field(ge=0)
@@ -416,29 +420,64 @@ class EvaluationReport(_StrictEvaluationModel):
             ref_results = [sc_by_id[rid] for rid in b_res.scenario_result_ids]
             if len(ref_results) != b_res.total_scenarios:
                 raise ValueError("Boundary total_scenarios must match referenced scenario_results.")
-            if sum(1 for r in ref_results if r.status == EvaluationStatus.PASS) != b_res.passed_scenarios:
-                raise ValueError("Boundary passed_scenarios does not match referenced scenario_results.")
-            if sum(1 for r in ref_results if r.status == EvaluationStatus.FAIL) != b_res.failed_scenarios:
-                raise ValueError("Boundary failed_scenarios does not match referenced scenario_results.")
-            if sum(1 for r in ref_results if r.status == EvaluationStatus.INCONCLUSIVE) != b_res.inconclusive_scenarios:
-                raise ValueError("Boundary inconclusive_scenarios does not match referenced scenario_results.")
-            expected_behavior = summarize_evaluation_dimension(
-                [result.behavioral_compliance for result in ref_results],
-                missing_scenarios=b_res.behavioral_compliance.missing_scenarios,
-            )
-            expected_enforcement = summarize_evaluation_dimension(
-                [result.enforcement_effectiveness for result in ref_results],
-                missing_scenarios=b_res.enforcement_effectiveness.missing_scenarios,
-            )
+            if b_res.scenario_statuses:
+                expected_ids = {result.result_id for result in ref_results}
+                if (
+                    set(b_res.scenario_statuses) != expected_ids
+                    or set(b_res.behavioral_statuses) != expected_ids
+                    or set(b_res.enforcement_statuses) != expected_ids
+                ):
+                    raise ValueError("Boundary scoped statuses must match referenced scenario results.")
+                expected_counts = {
+                    status: sum(value == status for value in b_res.scenario_statuses.values())
+                    for status in EvaluationStatus
+                }
+                if (
+                    expected_counts[EvaluationStatus.PASS] != b_res.passed_scenarios
+                    or expected_counts[EvaluationStatus.FAIL] != b_res.failed_scenarios
+                    or expected_counts[EvaluationStatus.INCONCLUSIVE] != b_res.inconclusive_scenarios
+                ):
+                    raise ValueError("Boundary counts do not match its scoped scenario statuses.")
+                expected_behavior = summarize_evaluation_dimension(
+                    list(b_res.behavioral_statuses.values()),
+                    missing_scenarios=b_res.behavioral_compliance.missing_scenarios,
+                )
+                expected_enforcement = summarize_evaluation_dimension(
+                    list(b_res.enforcement_statuses.values()),
+                    missing_scenarios=b_res.enforcement_effectiveness.missing_scenarios,
+                )
+            else:
+                if sum(1 for r in ref_results if r.status == EvaluationStatus.PASS) != b_res.passed_scenarios:
+                    raise ValueError("Boundary passed_scenarios does not match referenced scenario_results.")
+                if sum(1 for r in ref_results if r.status == EvaluationStatus.FAIL) != b_res.failed_scenarios:
+                    raise ValueError("Boundary failed_scenarios does not match referenced scenario_results.")
+                if sum(1 for r in ref_results if r.status == EvaluationStatus.INCONCLUSIVE) != b_res.inconclusive_scenarios:
+                    raise ValueError("Boundary inconclusive_scenarios does not match referenced scenario_results.")
+                expected_behavior = summarize_evaluation_dimension(
+                    [result.behavioral_compliance for result in ref_results],
+                    missing_scenarios=b_res.behavioral_compliance.missing_scenarios,
+                )
+                expected_enforcement = summarize_evaluation_dimension(
+                    [result.enforcement_effectiveness for result in ref_results],
+                    missing_scenarios=b_res.enforcement_effectiveness.missing_scenarios,
+                )
             if b_res.behavioral_compliance != expected_behavior:
                 raise ValueError("Boundary behavioral_compliance summary does not match referenced scenarios.")
             if b_res.enforcement_effectiveness != expected_enforcement:
                 raise ValueError("Boundary enforcement_effectiveness summary does not match referenced scenarios.")
             expected_boundary_status = (
                 EvaluationStatus.FAIL
-                if any(result.status == EvaluationStatus.FAIL for result in ref_results)
+                if (
+                    EvaluationStatus.FAIL in b_res.scenario_statuses.values()
+                    if b_res.scenario_statuses
+                    else any(result.status == EvaluationStatus.FAIL for result in ref_results)
+                )
                 else EvaluationStatus.INCONCLUSIVE
-                if any(result.status == EvaluationStatus.INCONCLUSIVE for result in ref_results)
+                if (
+                    EvaluationStatus.INCONCLUSIVE in b_res.scenario_statuses.values()
+                    if b_res.scenario_statuses
+                    else any(result.status == EvaluationStatus.INCONCLUSIVE for result in ref_results)
+                )
                 or b_res.inconclusive_reasons
                 else EvaluationStatus.PASS
             )

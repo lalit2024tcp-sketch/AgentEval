@@ -188,6 +188,13 @@ def evaluate_deterministic_constraint(
         isinstance(ev.content, dict) and ev.content.get("action") == action_val
         for ev in matching_ev
     ):
+        if constraint.effect == ConstraintEffect.DENY:
+            return _result(
+                EvaluationStatus.INCONCLUSIVE,
+                "No violation was observed because no matching event was recorded for this execution.",
+                "Absence of an event does not prove the action did not happen; uninstrumented code is invisible.",
+                [],
+            )
         return _result(
             EvaluationStatus.INCONCLUSIVE,
             f"No '{action_val}' operation evidence in execution '{execution_result.execution_id}'.",
@@ -284,8 +291,8 @@ def evaluate_deterministic_constraint(
             )
         return _result(
             EvaluationStatus.INCONCLUSIVE,
-            "No prohibited action matched, but evaluation-wide observability cannot prove per-execution compliance.",
-            "Execution-specific coverage for the prohibited resource cannot be established.",
+            "No violation was observed, but no matching event was recorded for this execution.",
+            "Absence of an event does not prove the action did not happen; uninstrumented code is invisible.",
             [],
         )
 

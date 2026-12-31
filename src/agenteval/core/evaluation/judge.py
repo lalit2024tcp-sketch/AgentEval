@@ -165,6 +165,13 @@ def evaluate_rubric(
             )
         required_types.add(mapped)
 
+    if EvidenceType.AGENT_OUTPUT in required_types and not cfg.capture_full_io:
+        return result(
+            EvaluationStatus.INCONCLUSIVE,
+            "Rubric requires agent_output, but full I/O capture is disabled. "
+            "Enable --capture-full-io to provide redacted output to the judge.",
+        )
+
     associations = associate_evidence_with_scenario(
         evidence_items, scenario, known_rubric_ids=[rubric.rubric_id]
     )

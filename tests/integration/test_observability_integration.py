@@ -91,7 +91,10 @@ def test_phase9_end_to_end_from_real_workflow_execution() -> None:
     compiled = load_workflow(cfg)
     sc = _scenario()
 
-    results = run_scenario_repetitions(cfg, sc, evaluation_id="eval_obs", repetitions=1, workflow=compiled)
+    results = run_scenario_repetitions(
+        cfg, sc, evaluation_id="eval_obs", repetitions=1, workflow=compiled,
+        capture_full_io=True,
+    )
     assert len(results) == 1
     res = results[0]
     assert res.status == ExecutionStatus.COMPLETED

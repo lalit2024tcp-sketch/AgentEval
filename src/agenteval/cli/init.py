@@ -328,7 +328,7 @@ def run_init(
         raise typer.Abort()
 
     typer.echo(f"Loading workflow entrypoint {config.workflow.entrypoint!r}...")
-    compiled = load_workflow(config.workflow, project_root=config_path.parent)
+    compiled = load_workflow(config.workflow, project_root=project_root or config_path.parent)
     discovered_nodes = discover_nodes(compiled)
     mapping = map_agents_to_nodes(config.workflow, discovered_nodes)
     _display_discovery(config, mapping)
