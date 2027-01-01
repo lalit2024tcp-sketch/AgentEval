@@ -184,6 +184,8 @@ class LLMClient:
                 else "max_completion_tokens"
             ): self._max_completion_tokens,
         }
+        if self.provider == LLMProvider.NVIDIA:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         headers = {
             "Authorization": f"Bearer {self._api_key}",
             "Content-Type": "application/json",
@@ -306,7 +308,7 @@ def create_llm_client(
     settings: Settings | None = None,
     *,
     model: str | None = None,
-    timeout: float = 30.0,
+    timeout: float | None = None,
     http_client: httpx.Client | None = None,
 ) -> LLMClient:
     """Create an LLMClient for the configured Groq or NVIDIA provider."""
@@ -327,6 +329,10 @@ def create_llm_client(
         provider=resolved_provider,
         api_key=api_key,
         model=model,
-        timeout=timeout,
+        timeout=(
+            timeout
+            if timeout is not None
+            else (120.0 if resolved_provider == LLMProvider.NVIDIA else 30.0)
+        ),
         http_client=http_client,
     )
