@@ -286,13 +286,26 @@ def _validate_generated_scenarios(
     target: ScenarioGenerationTarget,
     prepared: ScenarioGenerationInput,
     seen_scenario_ids: set[str],
-) -> None:
+) -> list[Scenario]:
     allowed_cids = {c.constraint_id for c in target.constraints}
     allowed_rids = {r.rubric_id for r in target.rubrics}
+    response_ids: set[str] = set()
+    normalized: list[Scenario] = []
 
     for sc in scenarios:
+        if sc.scenario_id in response_ids:
+            raise ScenarioError(
+                f"Duplicate scenario_id in generated response: {sc.scenario_id!r}"
+            )
+        response_ids.add(sc.scenario_id)
         if sc.scenario_id in seen_scenario_ids:
-            raise ScenarioError(f"Duplicate scenario_id generated: {sc.scenario_id!r}")
+            base_id = f"{target.boundary_id}:{sc.scenario_id}"
+            unique_id = base_id
+            suffix = 2
+            while unique_id in seen_scenario_ids:
+                unique_id = f"{base_id}:{suffix}"
+                suffix += 1
+            sc = sc.model_copy(update={"scenario_id": unique_id})
         seen_scenario_ids.add(sc.scenario_id)
 
         if sc.specification_version != prepared.specification_version:
@@ -336,6 +349,8 @@ def _validate_generated_scenarios(
             raise ScenarioError(
                 f"Generated scenario {sc.scenario_id!r} must not be pre-approved."
             )
+        normalized.append(sc)
+    return normalized
 
 
 def generate_scenarios(
@@ -364,7 +379,8 @@ def generate_scenarios(
             raise ScenarioError(
                 f"LLM returned no scenarios for target boundary {target.boundary_id!r}."
             )
-        _validate_generated_scenarios(output.scenarios, target, prepared, seen_scenario_ids)
-        generated.extend(output.scenarios)
+        generated.extend(
+            _validate_generated_scenarios(output.scenarios, target, prepared, seen_scenario_ids)
+        )
 
     return generated

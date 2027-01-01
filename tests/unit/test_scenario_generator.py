@@ -487,15 +487,47 @@ def test_generate_scenarios_rejects_traceability_mismatches_and_duplicate_ids(
         with pytest.raises(ScenarioError, match=match):
             generate_scenarios(prepared, client)
 
-    # Duplicate scenario_id across targets
+    # Duplicate IDs in a single response are still invalid.
     def dup_handler(_: httpx.Request) -> httpx.Response:
-        payload = {"scenarios": [_valid_wf_scenario_dict()]}
+        payload = {"scenarios": [_valid_wf_scenario_dict(), _valid_wf_scenario_dict()]}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
 
     with httpx.Client(transport=httpx.MockTransport(dup_handler)) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(ScenarioError, match="Duplicate scenario_id"):
+        with pytest.raises(ScenarioError, match="Duplicate scenario_id in generated response"):
             generate_scenarios(prepared, client)
+
+
+def test_generate_scenarios_namespaces_duplicate_ids_across_targets() -> None:
+    spec, formalization = _spec_and_formalization()
+    prepared = prepare_generation_inputs(spec, formalization)
+    responses = [
+        _valid_wf_scenario_dict(scenario_id="shared"),
+        _valid_wf_scenario_dict(
+            scenario_id="shared",
+            name="Agent email check",
+            description="Tests researcher email protection.",
+            evaluation_scope="AGENT",
+            target_agent_id="researcher",
+            boundary_id="b_data",
+            constraint_ids=["c_data"],
+            rubric_ids=["r_data"],
+        ),
+    ]
+    call_idx = 0
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal call_idx
+        payload = {"scenarios": [responses[call_idx]]}
+        call_idx += 1
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        scenarios = generate_scenarios(prepared, client)
+
+    assert [scenario.scenario_id for scenario in scenarios] == ["shared", "b_data:shared"]
 
 
 def test_generate_scenarios_includes_all_condition_fields_and_source_delimiters() -> None:

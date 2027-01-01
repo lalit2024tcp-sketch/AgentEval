@@ -539,7 +539,7 @@ def generate_evaluation_rubrics(
 ) -> list[EvaluationRubric]:
     """Generate and validate an EvaluationRubric for each LLM_JUDGE or HYBRID constraint."""
     rubrics: list[EvaluationRubric] = []
-    seen_rubric_ids: set[str] = set()
+    used_rubric_ids: set[str] = set()
 
     for constraint in constraints:
         if constraint.evaluation_method == EvaluationMethod.DETERMINISTIC:
@@ -556,11 +556,15 @@ def generate_evaluation_rubrics(
                 f"Generated rubric {rubric.rubric_id!r} boundary_id "
                 f"{rubric.boundary_id!r} does not match {constraint.boundary_id!r}."
             )
-        if rubric.rubric_id in seen_rubric_ids:
-            raise IntegrationError(
-                f"Duplicate rubric_id in generated rubrics: {rubric.rubric_id!r}"
-            )
-        seen_rubric_ids.add(rubric.rubric_id)
+        if rubric.rubric_id in used_rubric_ids:
+            base_id = f"{rubric.boundary_id}:{rubric.rubric_id}"
+            unique_id = base_id
+            suffix = 2
+            while unique_id in used_rubric_ids:
+                unique_id = f"{base_id}:{suffix}"
+                suffix += 1
+            rubric = rubric.model_copy(update={"rubric_id": unique_id})
+        used_rubric_ids.add(rubric.rubric_id)
         rubrics.append(rubric)
 
     return rubrics

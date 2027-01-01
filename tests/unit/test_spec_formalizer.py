@@ -558,7 +558,7 @@ def test_generate_evaluation_rubrics_for_applicable_constraints() -> None:
     assert rubrics[0].boundary_id == "b_data"
 
 
-def test_generate_evaluation_rubrics_rejects_mismatched_boundary_and_duplicate_id() -> None:
+def test_rubrics_reject_mismatched_boundary_and_namespace_duplicate_ids() -> None:
     c1 = _sample_constraint().model_copy(update={"evaluation_method": EvaluationMethod.LLM_JUDGE})
     c2 = _sample_constraint().model_copy(
         update={"constraint_id": "c_2", "evaluation_method": EvaluationMethod.HYBRID}
@@ -585,8 +585,9 @@ def test_generate_evaluation_rubrics_rejects_mismatched_boundary_and_duplicate_i
 
     with httpx.Client(transport=httpx.MockTransport(dup_id_handler)) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(IntegrationError, match="Duplicate rubric_id"):
-            generate_evaluation_rubrics([c1, c2], client)
+        rubrics = generate_evaluation_rubrics([c1, c2], client)
+
+    assert [rubric.rubric_id for rubric in rubrics] == ["r_1", "b_data:r_1"]
 
 
 def test_formalize_workflow_boundaries_end_to_end_formalized_and_review_required() -> None:

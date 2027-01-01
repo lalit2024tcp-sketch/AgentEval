@@ -179,6 +179,15 @@ class LLMClient:
                     response = client.post(self.endpoint, json=payload, headers=headers)
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
+            if self.provider == LLMProvider.GROQ:
+                remaining = exc.response.headers.get("x-ratelimit-remaining-tokens")
+                if remaining is not None:
+                    self._remaining_tokens = (
+                        int(remaining.strip()) if remaining.strip().isdigit() else None
+                    )
+                reset = exc.response.headers.get("x-ratelimit-reset-tokens")
+                if reset is not None:
+                    self._reset_tokens_seconds = _duration_seconds(reset)
             logger.warning(
                 "LLM request stage=%s provider=%s model=%s status=%s retry_after=%s "
                 "remaining_tokens=%s reset_tokens=%s",

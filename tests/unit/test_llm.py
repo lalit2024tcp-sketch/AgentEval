@@ -128,6 +128,44 @@ def test_groq_waits_for_token_budget_before_next_request(monkeypatch: pytest.Mon
     assert waits == [1.75]
 
 
+def test_groq_paces_after_429_using_error_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+    waits: list[float] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                429,
+                headers={
+                    "x-ratelimit-remaining-tokens": "10",
+                    "x-ratelimit-reset-tokens": "30s",
+                    "retry-after": "30",
+                },
+                json={"error": "rate limit"},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"answer":"ok","score":1}'}}]},
+        )
+
+    monkeypatch.setattr("agenteval.core.llm.time.sleep", waits.append)
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with _mock_client(handler) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(IntegrationError, match="HTTP 429"):
+            client.generate_structured(
+                system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
+            )
+        client.generate_structured(
+            system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
+        )
+
+    assert calls == 2
+    assert waits == [30.25]
+
+
 def test_groq_pacing_uses_actual_prompt_usage_and_safety_margin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
