@@ -320,6 +320,7 @@ def create_llm_client(
     *,
     model: str | None = None,
     timeout: float | None = None,
+    max_completion_tokens: int | None = None,
     http_client: httpx.Client | None = None,
 ) -> LLMClient:
     """Create an LLMClient for the configured Groq or NVIDIA provider."""
@@ -344,6 +345,11 @@ def create_llm_client(
             timeout
             if timeout is not None
             else (120.0 if resolved_provider == LLMProvider.NVIDIA else 30.0)
+        ),
+        max_completion_tokens=(
+            max_completion_tokens
+            if max_completion_tokens is not None
+            else (4096 if resolved_provider == LLMProvider.NVIDIA else 2048)
         ),
         http_client=http_client,
     )
