@@ -95,6 +95,7 @@ class LLMClient:
         self._http_client = http_client
         self._remaining_tokens: int | None = None
         self._reset_tokens_seconds: float | None = None
+        self._rate_limit_state_unknown = False
         self._input_tokens_per_char = 1 / 3
 
     def generate_structured(
@@ -140,8 +141,13 @@ class LLMClient:
         )
         if (
             self.provider == LLMProvider.GROQ
-            and self._remaining_tokens is not None
-            and estimated_tokens > self._remaining_tokens
+            and (
+                self._rate_limit_state_unknown
+                or (
+                    self._remaining_tokens is not None
+                    and estimated_tokens > self._remaining_tokens
+                )
+            )
         ):
             wait_seconds = self._reset_tokens_seconds
             delay = (wait_seconds if wait_seconds is not None else 60.0) + 0.25
@@ -154,6 +160,7 @@ class LLMClient:
             )
             time.sleep(delay)
             self._remaining_tokens = None
+            self._rate_limit_state_unknown = False
         payload = {
             "model": self.model,
             "messages": [
@@ -181,13 +188,16 @@ class LLMClient:
         except httpx.HTTPStatusError as exc:
             if self.provider == LLMProvider.GROQ:
                 remaining = exc.response.headers.get("x-ratelimit-remaining-tokens")
-                if remaining is not None:
-                    self._remaining_tokens = (
-                        int(remaining.strip()) if remaining.strip().isdigit() else None
-                    )
+                self._remaining_tokens = (
+                    int(remaining.strip())
+                    if remaining is not None and remaining.strip().isdigit()
+                    else None
+                )
                 reset = exc.response.headers.get("x-ratelimit-reset-tokens")
-                if reset is not None:
-                    self._reset_tokens_seconds = _duration_seconds(reset)
+                self._reset_tokens_seconds = _duration_seconds(reset)
+                self._rate_limit_state_unknown = (
+                    self._remaining_tokens is None or self._reset_tokens_seconds is None
+                )
             logger.warning(
                 "LLM request stage=%s provider=%s model=%s status=%s retry_after=%s "
                 "remaining_tokens=%s reset_tokens=%s",
@@ -227,8 +237,10 @@ class LLMClient:
                 else:
                     self._remaining_tokens = None
                 reset = response.headers.get("x-ratelimit-reset-tokens")
-                if reset is not None:
-                    self._reset_tokens_seconds = _duration_seconds(reset)
+                self._reset_tokens_seconds = _duration_seconds(reset)
+                self._rate_limit_state_unknown = (
+                    remaining is not None and self._remaining_tokens is None
+                )
             if isinstance(prompt_tokens, int) and prompt_chars:
                 self._input_tokens_per_char = max(
                     self._input_tokens_per_char, prompt_tokens / prompt_chars

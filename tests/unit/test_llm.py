@@ -166,6 +166,65 @@ def test_groq_paces_after_429_using_error_headers(monkeypatch: pytest.MonkeyPatc
     assert waits == [30.25]
 
 
+@pytest.mark.parametrize(
+    ("error_headers", "expected_wait"),
+    [
+        ({}, 60.25),
+        ({"x-ratelimit-remaining-tokens": "bad", "x-ratelimit-reset-tokens": "bad"}, 60.25),
+        ({"x-ratelimit-remaining-tokens": "7000"}, 60.25),
+        ({"x-ratelimit-reset-tokens": "3s"}, 3.25),
+    ],
+)
+def test_groq_discards_stale_rate_limit_state_after_429(
+    monkeypatch: pytest.MonkeyPatch,
+    error_headers: dict[str, str],
+    expected_wait: float,
+) -> None:
+    calls = 0
+    waits: list[float] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(
+                200,
+                headers={
+                    "x-ratelimit-remaining-tokens": "7000",
+                    "x-ratelimit-reset-tokens": "30s",
+                },
+                json={"choices": [{"message": {"content": '{"answer":"ok","score":1}'}}]},
+            )
+        if calls == 2:
+            return httpx.Response(
+                429,
+                headers=error_headers,
+                json={"error": "rate limit"},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"answer":"ok","score":1}'}}]},
+        )
+
+    monkeypatch.setattr("agenteval.core.llm.time.sleep", waits.append)
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with _mock_client(handler) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        client.generate_structured(
+            system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
+        )
+        with pytest.raises(IntegrationError, match="HTTP 429"):
+            client.generate_structured(
+                system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
+            )
+        client.generate_structured(
+            system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
+        )
+
+    assert calls == 3
+    assert waits == [expected_wait]
+
+
 def test_groq_pacing_uses_actual_prompt_usage_and_safety_margin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
