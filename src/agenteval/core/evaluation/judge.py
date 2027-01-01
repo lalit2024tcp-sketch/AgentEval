@@ -313,7 +313,8 @@ def evaluate_rubric(
                 "Return supported=true only if the cited evidence entails the specific claim and "
                 "proposed outcome, and no supplied evidence materially contradicts it. Return false "
                 "for contradictions, irrelevant cited evidence, or when the evidence does not establish "
-                "the claim. Cite only supplied evidence IDs that support the conclusion."
+                "the claim. Return evidence_ids exactly as the IDs in claims_and_quotes, even when "
+                "supported=false; do not omit or add IDs."
             ),
             user_prompt=verification_prompt,
             response_model=_GroundingCheck,

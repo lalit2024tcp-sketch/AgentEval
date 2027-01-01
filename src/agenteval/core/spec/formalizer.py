@@ -246,7 +246,8 @@ _EXTRACTION_SYSTEM_PROMPT = (
     "You are the AgentEval Boundary Formalization Engine. "
     "Extract individually testable AtomicConstraint records from the given boundary statement. "
     "Return JSON with a top-level 'constraints' list conforming to the provided extraction schema. "
-    "Preserve the provided boundary_id, subject scope, and owner_agent_id exactly. "
+    "Preserve the provided boundary_id and subject scope. For AGENT scope, put the target agent ID "
+    "in subject.agent_id; owner_agent_id is input metadata and must not be an output field. "
     "Leave condition.action and condition.action_category out; a later stage classifies them."
 )
 
