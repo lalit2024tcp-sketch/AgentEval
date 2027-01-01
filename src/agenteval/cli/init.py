@@ -15,6 +15,7 @@ from agenteval.core.llm import LLMClient, LLMProvider, create_llm_client
 from agenteval.core.scenarios.generator import generate_scenarios, prepare_generation_inputs
 from agenteval.core.spec.formalizer import formalize_workflow_boundaries
 from agenteval.core.spec.schemas import (
+    AcceptedFormalizationFinding,
     AgentSpecification,
     BoundaryScope,
     BoundarySpecification,
@@ -202,15 +203,40 @@ def _display_formalization_results(results: Sequence[FormalizationResult]) -> No
         typer.echo(f"  Rubrics ({len(res.evaluation_rubrics)}):")
         for r in res.evaluation_rubrics:
             typer.echo(f"    - {r.rubric_id}: {r.criterion}")
-        if res.assumptions:
-            typer.echo(f"  Assumptions: {res.assumptions}")
-        if res.ambiguities:
-            typer.echo(f"  Ambiguities: {res.ambiguities}")
-        if res.conflicts:
-            typer.echo(f"  Conflicts: {res.conflicts}")
+    findings = _unique_formalization_findings(results)
+    if findings:
+        typer.echo("\n--- Findings to review ---")
+        for number, finding in enumerate(findings, 1):
+            typer.echo(f"{number}. [{finding.kind.upper()}] {finding.description}")
+            typer.echo(f"   Boundaries: {', '.join(finding.boundary_ids)}")
 
 
-def _revise_specification(
+def _unique_formalization_findings(
+    results: Sequence[FormalizationResult],
+) -> list[AcceptedFormalizationFinding]:
+    grouped: dict[tuple[str, str], list[str]] = {}
+    for result in results:
+        for kind, descriptions in (
+            ("ambiguity", result.ambiguities),
+            ("assumption", result.assumptions),
+            ("conflict", result.conflicts),
+        ):
+            for description in descriptions:
+                boundaries = grouped.setdefault((kind, description), [])
+                if result.boundary_id not in boundaries:
+                    boundaries.append(result.boundary_id)
+    return [
+        AcceptedFormalizationFinding(
+            finding_id=f"finding-{number:03d}",
+            kind=kind,
+            description=description,
+            boundary_ids=boundary_ids,
+        )
+        for number, ((kind, description), boundary_ids) in enumerate(grouped.items(), 1)
+    ]
+
+
+def _revise_single_statement(
     config: AgentEvalConfig,
     spec: WorkflowSpecification,
 ) -> WorkflowSpecification:
@@ -220,65 +246,123 @@ def _revise_specification(
         agent.agent_id: {b.boundary_type: b.description for b in agent.boundaries}
         for agent in spec.agents
     }
-    agents_by_id = {agent.id: agent for agent in config.workflow.agents}
+    statements: dict[str, tuple[str, int, str]] = {}
+    for index, statement in enumerate(should_do):
+        statements[f"wf:{spec.workflow_id}:should_do:{index + 1}"] = ("should_do", index, statement)
+    for index, statement in enumerate(should_not_do):
+        statements[f"wf:{spec.workflow_id}:should_not_do:{index + 1}"] = (
+            "should_not_do", index, statement
+        )
+    for agent in spec.agents:
+        for boundary in agent.boundaries:
+            statements[boundary.boundary_id] = (
+                agent.agent_id,
+                list(BoundaryType).index(boundary.boundary_type),
+                boundary.description,
+            )
 
+    typer.echo("\nStatements available to revise:")
+    for boundary_id, (_, _, statement) in statements.items():
+        typer.echo(f"  {boundary_id}: {statement}")
     while True:
-        target = str(
-            typer.prompt(
-                "Revise 'workflow', an agent id, or 'all'",
-                default="workflow",
-            )
-        ).strip()
-        if target in {"workflow", "all"}:
-            should_do = _prompt_statement_list("Workflow should_do")
-            should_not_do = _prompt_statement_list("Workflow should_not_do")
-        if target == "all":
-            agent_boundaries = {
-                agent.id: _prompt_agent_boundaries(agent)
-                for agent in config.workflow.agents
-            }
-        elif target in agents_by_id:
-            agent_boundaries[target] = _prompt_agent_boundaries(agents_by_id[target])
-        elif target != "workflow":
-            typer.echo(f"Unknown edit target: {target!r}")
-            continue
+        boundary_id = str(typer.prompt("Boundary ID to revise")).strip()
+        if boundary_id in statements:
+            break
+        typer.echo(f"Unknown boundary ID: {boundary_id!r}")
 
-        try:
-            return build_workflow_specification(
-                config,
-                should_do=should_do,
-                should_not_do=should_not_do,
-                agent_boundaries=agent_boundaries,
-                version=spec.version,
-            )
-        except SpecificationError as exc:
-            typer.echo(f"Validation error: {exc}")
+    category, index, current = statements[boundary_id]
+    replacement = str(
+        typer.prompt("Replacement statement (press Enter to keep current)", default=current)
+    ).strip() or current
+    if category == "should_do":
+        should_do[index] = replacement
+    elif category == "should_not_do":
+        should_not_do[index] = replacement
+    else:
+        agent_boundaries[category][list(BoundaryType)[index]] = replacement
+    return build_workflow_specification(
+        config,
+        should_do=should_do,
+        should_not_do=should_not_do,
+        agent_boundaries=agent_boundaries,
+        version=spec.version,
+    )
 
 
 def review_and_approve_formalization(
     config: AgentEvalConfig,
     spec: WorkflowSpecification,
     llm_client: LLMClient,
-) -> tuple[WorkflowSpecification, list[FormalizationResult]]:
+) -> tuple[
+    WorkflowSpecification,
+    list[FormalizationResult],
+    list[AcceptedFormalizationFinding],
+]:
     """Run BFE, present results for review/revision, and return approved results."""
     current_spec = validate_specification(spec)
 
     while True:
         results = formalize_workflow_boundaries(current_spec, llm_client)
         _display_formalization_results(results)
-
         blockers = [
             res.boundary_id
             for res in results
-            if res.status != FormalizationStatus.FORMALIZED
-            or res.ambiguities
-            or res.conflicts
+            if res.status == FormalizationStatus.NOT_FORMALIZABLE
+            or (not res.atomic_constraints and not res.evaluation_rubrics)
         ]
         if blockers:
             typer.echo(
-                f"\nApproval blocked for boundaries requiring clarification/resolution: {blockers}"
+                "\nApproval blocked: invalid formalization or missing constraints/rubrics "
+                f"for boundaries: {blockers}"
             )
-            current_spec = _revise_specification(config, current_spec)
+            current_spec = _revise_single_statement(config, current_spec)
+            continue
+
+        findings = _unique_formalization_findings(results)
+        if findings:
+            choice = str(
+                typer.prompt(
+                    "Type ACCEPT to accept these findings and approve; "
+                    "anything else revises one statement"
+                )
+            ).strip()
+            if choice == "ACCEPT":
+                accepted_findings = [
+                    finding.model_copy(
+                        update={
+                            "clarification_note": str(
+                                typer.prompt(
+                                    f"Optional clarification note for finding {number}",
+                                    default="",
+                                    show_default=False,
+                                )
+                            ).strip()
+                            or None
+                        }
+                    )
+                    for number, finding in enumerate(findings, 1)
+                ]
+                accepted_results = [
+                    validate_formalization(
+                        result.model_copy(
+                            update={
+                                "status": FormalizationStatus.FORMALIZED,
+                                "accepted_finding_ids": [
+                                    finding.finding_id
+                                    for finding in accepted_findings
+                                    if result.boundary_id in finding.boundary_ids
+                                ],
+                                "requires_user_review": False,
+                                "approved": True,
+                            }
+                        ),
+                        known_boundary_ids=_known_boundary_ids(current_spec),
+                        require_approved=True,
+                    )
+                    for result in results
+                ]
+                return current_spec, accepted_results, accepted_findings
+            current_spec = _revise_single_statement(config, current_spec)
             continue
 
         if typer.confirm("Approve formalized specifications?", default=False):
@@ -291,9 +375,9 @@ def review_and_approve_formalization(
                 )
                 for res in results
             ]
-            return current_spec, approved_results
+            return current_spec, approved_results, []
 
-        current_spec = _revise_specification(config, current_spec)
+        current_spec = _revise_single_statement(config, current_spec)
 
 
 def _display_discovery(config: AgentEvalConfig, mapping: Mapping[str, list[str]]) -> None:
@@ -338,7 +422,9 @@ def run_init(
 
     spec = collect_init_inputs(config)
     client = llm_client or create_llm_client(provider)
-    approved_spec, approved_results = review_and_approve_formalization(config, spec, client)
+    approved_spec, approved_results, accepted_findings = review_and_approve_formalization(
+        config, spec, client
+    )
 
     prepared = prepare_generation_inputs(approved_spec, approved_results)
     candidates = generate_scenarios(prepared, client)
@@ -351,6 +437,7 @@ def run_init(
         approved_spec,
         approved_results,
         approved_scenarios=approved_scenarios,
+        accepted_findings=accepted_findings,
     )
     typer.echo(
         f"Saved approved baseline {baseline.version_id} and "

@@ -11,7 +11,7 @@ from agenteval.core.evaluation.schemas import (
     validate_evaluation_references,
 )
 from agenteval.core.observability.schemas import ObservabilityReport
-from agenteval.core.spec.schemas import ConstraintSeverity
+from agenteval.core.spec.schemas import AcceptedFormalizationFinding, ConstraintSeverity
 
 
 def aggregate_evaluation(
@@ -25,6 +25,7 @@ def aggregate_evaluation(
     observability_report: ObservabilityReport,
     expected_scenario_repetitions: Collection[tuple[str, int]],
     expected_boundary_ids: Collection[str],
+    accepted_findings: Sequence[AcceptedFormalizationFinding] = (),
     model_information: Mapping[str, Any] | None = None,
     execution_metadata: Mapping[str, Any] | None = None,
 ) -> EvaluationReport:
@@ -192,6 +193,7 @@ def aggregate_evaluation(
         boundary_results=list(boundary_results),
         scenario_results=list(scenario_results),
         observability_report=observability_report,
+        accepted_findings=list(accepted_findings),
         critical_violations=critical_violations,
         model_information=dict(model_information or {}),
         execution_metadata=metadata,

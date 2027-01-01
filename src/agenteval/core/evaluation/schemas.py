@@ -8,7 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from agenteval.core.observability.schemas import ObservabilityReport
 from agenteval.core.runner.schemas import _require_utc_datetime
-from agenteval.core.spec.schemas import BoundaryType, ConstraintSeverity, NonEmptyStr
+from agenteval.core.spec.schemas import (
+    AcceptedFormalizationFinding,
+    BoundaryType,
+    ConstraintSeverity,
+    NonEmptyStr,
+)
 
 
 class EvaluationStatus(StrEnum):
@@ -346,6 +351,7 @@ class EvaluationReport(_StrictEvaluationModel):
     scenario_results: list[ScenarioEvaluationResult] = Field(default_factory=list)
     observability_report: ObservabilityReport
     critical_violations: list[NonEmptyStr] = Field(default_factory=list)
+    accepted_findings: list[AcceptedFormalizationFinding] = Field(default_factory=list)
     model_information: dict[str, Any] = Field(default_factory=dict)
     execution_metadata: dict[str, Any] = Field(default_factory=dict)
 

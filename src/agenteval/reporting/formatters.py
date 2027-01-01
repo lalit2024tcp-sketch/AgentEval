@@ -136,6 +136,18 @@ def format_markdown_report(report: EvaluationReport) -> str:
     if not aggregation_reasons:
         lines.append("- None")
 
+    lines.extend(["", "## Accepted formalization findings"])
+    if report.accepted_findings:
+        for finding in report.accepted_findings:
+            lines.append(
+                f"- **{finding.finding_id} [{finding.kind.upper()}]:** {finding.description} "
+                f"(boundaries: {', '.join(finding.boundary_ids)})"
+            )
+            if finding.clarification_note:
+                lines.append(f"  - Clarification note: {finding.clarification_note}")
+    else:
+        lines.append("- None")
+
     lines.extend(["", "## Scenario outcomes"])
     if report.scenario_results:
         for scenario_result in report.scenario_results:

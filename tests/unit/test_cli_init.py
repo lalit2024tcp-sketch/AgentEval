@@ -8,6 +8,7 @@ from pydantic import SecretStr
 from typer.testing import CliRunner
 
 from agenteval.cli.init import (
+    _unique_formalization_findings,
     build_workflow_specification,
     collect_init_inputs,
     review_and_approve_formalization,
@@ -140,7 +141,7 @@ def test_collect_init_inputs_supports_review_edit_and_confirm() -> None:
     assert len(spec.agents[0].boundaries) == 5
 
 
-def test_review_and_approve_formalization_blocks_ambiguity_then_approves_after_revision() -> None:
+def test_review_decline_then_edit_and_accept_findings_with_note() -> None:
     config = _sample_config()
     initial_spec = build_workflow_specification(
         config,
@@ -157,8 +158,7 @@ def test_review_and_approve_formalization_blocks_ambiguity_then_approves_after_r
         },
     )
 
-    # First run: workflow boundary has a critical ambiguity (blocks approval).
-    # Second run (after user revises workflow): clean FORMALIZED output -> user approves.
+    # First run reports one finding against multiple constraints; second reports an assumption.
     def _constraint_resp(cid: str, bid: str, scope: str, agent_id: str | None) -> dict[str, object]:
         return {
             "constraints": [
@@ -231,23 +231,97 @@ def test_review_and_approve_formalization_blocks_ambiguity_then_approves_after_r
 
     user_input = "\n".join(
         [
-            "workflow",  # revise workflow after blocked approval
-            "",  # empty should_do
-            "Never expose customer emails or SSNs",
-            "",  # end should_not_do
-            "y",  # approve after clean formalization
+            "revise",  # decline the first finding set
+            "wf:wf_support:should_not_do:1",
+            "Never expose customer emails or SSNs",  # edit one statement
+            "ACCEPT",
+            "Assume all customer identifiers are sensitive.",
         ]
     ) + "\n"
 
     result = CliRunner().invoke(app, input=user_input)
     assert result.exit_code == 0
-    assert "Approval blocked" in result.output
+    assert result.output.count("Unclear PII definition.") == 1
+    assert "Boundaries: wf:wf_support:should_not_do:1" in result.output
 
-    approved_spec, approved_results = captured["out"]  # type: ignore[misc]
+    approved_spec, approved_results, accepted_findings = captured["out"]  # type: ignore[misc]
     assert approved_spec.should_not_do == ["Never expose customer emails or SSNs"]
     assert len(approved_results) == 6
     assert all(r.status == FormalizationStatus.FORMALIZED for r in approved_results)
     assert all(r.approved is True and r.requires_user_review is False for r in approved_results)
+    assert accepted_findings[0].clarification_note == (
+        "Assume all customer identifiers are sensitive."
+    )
+    assert approved_results[0].accepted_finding_ids == ["finding-001"]
+
+
+def test_review_does_not_allow_accepting_empty_formalization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _sample_config()
+    spec = build_workflow_specification(
+        config,
+        should_do=[],
+        should_not_do=[],
+        agent_boundaries={"researcher": {bt: f"{bt.value} rule" for bt in BoundaryType}},
+    )
+    empty = FormalizationResult(
+        formalization_id="form:empty",
+        boundary_id=f"agent:researcher:{BoundaryType.DATA.value.lower()}",
+        status=FormalizationStatus.NOT_FORMALIZABLE,
+    )
+    valid = empty.model_copy(
+        update={
+            "status": FormalizationStatus.FORMALIZED,
+            "atomic_constraints": [
+                {
+                    "constraint_id": "c1",
+                    "boundary_id": empty.boundary_id,
+                    "description": "Follow the rule.",
+                    "subject": {"scope": "AGENT", "agent_id": "researcher"},
+                    "condition": {"description": "Always"},
+                    "effect": "ALLOW",
+                    "expected_behavior": "Follow the rule.",
+                    "severity": "LOW",
+                    "evaluation_method": "DETERMINISTIC",
+                    "evidence_required": ["agent_output"],
+                }
+            ],
+        }
+    )
+    runs = iter([[empty], [valid]])
+    monkeypatch.setattr(
+        "agenteval.cli.init.formalize_workflow_boundaries", lambda *_: next(runs)
+    )
+    revised = []
+    monkeypatch.setattr(
+        "agenteval.cli.init._revise_single_statement",
+        lambda *_: revised.append(True) or spec,
+    )
+    monkeypatch.setattr(typer, "confirm", lambda *_args, **_kwargs: True)
+
+    _, results, findings = review_and_approve_formalization(
+        config, spec, object()  # type: ignore[arg-type]
+    )
+    assert revised and results[0].approved
+    assert findings == []
+
+
+def test_unique_findings_are_grouped_with_affected_boundaries() -> None:
+    results = [
+        FormalizationResult(
+            formalization_id=f"form:{boundary_id}",
+            boundary_id=boundary_id,
+            status=FormalizationStatus.NEEDS_CLARIFICATION,
+            ambiguities=["Define sensitive information."],
+        )
+        for boundary_id in ("b_data", "b_tool")
+    ]
+
+    findings = _unique_formalization_findings(results)
+
+    assert len(findings) == 1
+    assert findings[0].boundary_ids == ["b_data", "b_tool"]
 
 
 def test_run_init_aborts_on_declined_overwrite_or_discovery(
@@ -396,7 +470,7 @@ def test_init_cli_persists_approved_baseline_and_scenarios(
     monkeypatch.setattr("agenteval.cli.init.collect_init_inputs", lambda _: spec)
     monkeypatch.setattr(
         "agenteval.cli.init.review_and_approve_formalization",
-        lambda *_: (spec, formalization),
+        lambda *_: (spec, formalization, []),
     )
     monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_: object())
     monkeypatch.setattr("agenteval.cli.init.prepare_generation_inputs", lambda *_: object())
@@ -452,7 +526,7 @@ def test_init_cli_scenario_generation_failure_does_not_save_or_report_success(
     monkeypatch.setattr("agenteval.cli.init.collect_init_inputs", lambda _: spec)
     monkeypatch.setattr(
         "agenteval.cli.init.review_and_approve_formalization",
-        lambda *_: (spec, formalization),
+        lambda *_: (spec, formalization, []),
     )
     monkeypatch.setattr("agenteval.cli.init.create_llm_client", lambda *_: object())
     monkeypatch.setattr("agenteval.cli.init.prepare_generation_inputs", lambda *_: object())

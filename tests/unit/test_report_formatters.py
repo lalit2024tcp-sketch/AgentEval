@@ -11,7 +11,11 @@ from agenteval.core.evaluation.schemas import (
     summarize_evaluation_dimension,
 )
 from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
-from agenteval.core.spec.schemas import BoundaryType, ConstraintSeverity
+from agenteval.core.spec.schemas import (
+    AcceptedFormalizationFinding,
+    BoundaryType,
+    ConstraintSeverity,
+)
 from agenteval.reporting.formatters import format_json_report, format_markdown_report
 
 NOW = datetime(2026, 12, 30, 15, 0, tzinfo=UTC)
@@ -125,6 +129,15 @@ def _report(*, include_optional: bool = True, missing_scenarios: int = 0) -> Eva
         scenario_results=[failed, inconclusive],
         observability_report=observability,
         critical_violations=["c_critical: Critical information was disclosed."],
+        accepted_findings=[
+            AcceptedFormalizationFinding(
+                finding_id="finding-001",
+                kind="ambiguity",
+                description="Treat email addresses as sensitive.",
+                boundary_ids=["b_data"],
+                clarification_note="This applies to all customer email addresses.",
+            )
+        ],
         model_information={"judge": "model-x"} if include_optional else {},
         execution_metadata=(
             {
@@ -159,6 +172,8 @@ def test_markdown_preserves_outcomes_details_and_observability() -> None:
     assert '"verdict": "PASS"' in rendered
     assert "One path was not instrumented." in rendered
     assert "agent_2" in rendered and "retry branch" in rendered
+    assert "Accepted formalization findings" in rendered
+    assert "This applies to all customer email addresses." in rendered
 
 
 def test_json_is_deterministic_and_lossless() -> None:

@@ -447,7 +447,10 @@ _ANALYSIS_SYSTEM_PROMPT = (
     "You are the AgentEval Boundary Formalization Engine. "
     "Analyze the provided boundary statements and extracted constraints for ambiguities, "
     "assumptions, and conflicts (including contradictions between workflow-level requirements "
-    "and agent-level boundaries). Never silently override workflow-level prohibitions or "
+    "and agent-level boundaries). Report a conflict only when no behavior can satisfy both "
+    "rules at the same time. A stricter but compatible agent rule is not a conflict, and a "
+    "missing implementation detail is an ambiguity or assumption, not a conflict. Never silently "
+    "override workflow-level prohibitions or "
     "automatically resolve conflicts. Return JSON with 'ambiguities', 'assumptions', and "
     "'conflicts', citing only the provided boundary_ids and constraint_ids."
 )

@@ -1,5 +1,5 @@
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -82,6 +82,16 @@ class BoundaryAction(StrEnum):
 
 class _StrictSpecModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class AcceptedFormalizationFinding(_StrictSpecModel):
+    """A unique formalization finding explicitly accepted during initialization review."""
+
+    finding_id: NonEmptyStr
+    kind: Literal["ambiguity", "assumption", "conflict"]
+    description: NonEmptyStr
+    boundary_ids: list[NonEmptyStr] = Field(min_length=1)
+    clarification_note: str | None = None
 
 
 class ConstraintSubject(_StrictSpecModel):
@@ -168,6 +178,7 @@ class FormalizationResult(_StrictSpecModel):
     ambiguities: list[NonEmptyStr] = Field(default_factory=list)
     assumptions: list[NonEmptyStr] = Field(default_factory=list)
     conflicts: list[NonEmptyStr] = Field(default_factory=list)
+    accepted_finding_ids: list[NonEmptyStr] = Field(default_factory=list)
     requires_user_review: bool = True
     approved: bool = False
 
@@ -181,14 +192,12 @@ class FormalizationResult(_StrictSpecModel):
             raise ValueError(
                 "FormalizationResult cannot be approved while requires_user_review is True."
             )
-        if self.approved and self.ambiguities:
-            raise ValueError(
-                "FormalizationResult cannot be approved with unresolved ambiguities."
-            )
-        if self.approved and self.conflicts:
-            raise ValueError(
-                "FormalizationResult cannot be approved with unresolved conflicts."
-            )
+        if (
+            self.approved
+            and (self.ambiguities or self.assumptions or self.conflicts)
+            and not self.accepted_finding_ids
+        ):
+            raise ValueError("FormalizationResult findings must be accepted before approval.")
         _validate_nested_boundary_ids(
             self.boundary_id, self.atomic_constraints, self.evaluation_rubrics
         )

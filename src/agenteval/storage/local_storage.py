@@ -13,6 +13,7 @@ from agenteval.core.scenarios.validator import (
     validate_specification_formalization_references,
 )
 from agenteval.core.spec.schemas import (
+    AcceptedFormalizationFinding,
     AtomicConstraint,
     EvaluationRubric,
     FormalizationResult,
@@ -23,6 +24,7 @@ from agenteval.storage.contracts import VERSION_ID_PATTERN
 from agenteval.storage.file_manager import atomic_write_text, read_text
 
 _FORMALIZATION_LIST_ADAPTER = TypeAdapter(list[FormalizationResult])
+_ACCEPTED_FINDINGS_ADAPTER = TypeAdapter(list[AcceptedFormalizationFinding])
 _SCENARIO_LIST_ADAPTER = TypeAdapter(list[Scenario])
 
 
@@ -55,6 +57,7 @@ class ApprovedBaseline(_StrictStorageModel):
     config: AgentEvalConfig
     specification: WorkflowSpecification
     formalization: list[FormalizationResult]
+    accepted_findings: list[AcceptedFormalizationFinding] = Field(default_factory=list)
 
 
 def _parse_version_number(version_id: str) -> int:
@@ -98,6 +101,7 @@ def _validate_config_spec_consistency(
 def _validate_formalization_completeness(
     formalization: Sequence[FormalizationResult],
     expected_boundary_ids: set[str],
+    accepted_findings: Sequence[AcceptedFormalizationFinding] = (),
 ) -> list[FormalizationResult]:
     validated: list[FormalizationResult] = []
     seen_boundary_ids: set[str] = set()
@@ -119,6 +123,62 @@ def _validate_formalization_completeness(
         raise StorageError(
             f"Missing formalization results for boundaries: {sorted(missing)!r}"
         )
+
+    findings_by_id = {finding.finding_id: finding for finding in accepted_findings}
+    if len(findings_by_id) != len(accepted_findings):
+        raise StorageError("Duplicate accepted formalization finding IDs.")
+    for finding in accepted_findings:
+        if not set(finding.boundary_ids) <= expected_boundary_ids:
+            raise StorageError(
+                f"Accepted finding {finding.finding_id!r} references unknown boundaries."
+            )
+
+    seen_finding_keys: set[tuple[str, str, tuple[str, ...]]] = set()
+    for finding in accepted_findings:
+        key = (finding.kind, finding.description, tuple(finding.boundary_ids))
+        if key in seen_finding_keys:
+            raise StorageError("Duplicate accepted formalization finding.")
+        seen_finding_keys.add(key)
+
+    for item in validated:
+        linked = set(item.accepted_finding_ids)
+        if len(linked) != len(item.accepted_finding_ids):
+            raise StorageError(
+                f"Formalization {item.formalization_id!r} repeats an accepted finding ID."
+            )
+        if not linked <= findings_by_id.keys():
+            raise StorageError(
+                f"Formalization {item.formalization_id!r} references unknown accepted findings."
+            )
+        if any(
+            item.boundary_id not in findings_by_id[finding_id].boundary_ids
+            for finding_id in linked
+        ):
+            raise StorageError(
+                f"Formalization {item.formalization_id!r} links an accepted finding for another boundary."
+            )
+        expected = {
+            (kind, description)
+            for kind, descriptions in (
+                ("ambiguity", item.ambiguities),
+                ("assumption", item.assumptions),
+                ("conflict", item.conflicts),
+            )
+            for description in descriptions
+        }
+        actual = {
+            (finding.kind, finding.description)
+            for finding_id in linked
+            if item.boundary_id in findings_by_id[finding_id].boundary_ids
+            for finding in [findings_by_id[finding_id]]
+        }
+        if expected != actual or any(
+            item.boundary_id in finding.boundary_ids and finding_id not in linked
+            for finding_id, finding in findings_by_id.items()
+        ):
+            raise StorageError(
+                f"Accepted findings do not match formalization {item.formalization_id!r}."
+            )
     return validated
 
 
@@ -171,8 +231,16 @@ class LocalStorage:
             raw_formalization = _FORMALIZATION_LIST_ADAPTER.validate_json(
                 read_text(version_dir / "formalization.json")
             )
+            findings_path = version_dir / "accepted_findings.json"
+            accepted_findings = (
+                _ACCEPTED_FINDINGS_ADAPTER.validate_json(read_text(findings_path))
+                if findings_path.exists()
+                else []
+            )
             boundary_ids = _known_boundary_ids(spec)
-            formalization = _validate_formalization_completeness(raw_formalization, boundary_ids)
+            formalization = _validate_formalization_completeness(
+                raw_formalization, boundary_ids, accepted_findings
+            )
             validate_specification_formalization_references(spec, formalization)
         except (ValidationError, SpecificationError) as exc:
             raise StorageError(
@@ -184,6 +252,7 @@ class LocalStorage:
             config=config,
             specification=spec,
             formalization=formalization,
+            accepted_findings=accepted_findings,
         )
 
     def load_manifest(self) -> StorageManifest:
@@ -210,6 +279,7 @@ class LocalStorage:
         formalization: Sequence[FormalizationResult],
         *,
         approved_scenarios: Sequence[Scenario] | None = None,
+        accepted_findings: Sequence[AcceptedFormalizationFinding] = (),
     ) -> ApprovedBaseline:
         """Persist an approved baseline, optionally with scenarios, before updating the manifest."""
         try:
@@ -218,7 +288,7 @@ class LocalStorage:
             _validate_config_spec_consistency(validated_config, validated_spec)
             boundary_ids = _known_boundary_ids(validated_spec)
             validated_formalization = _validate_formalization_completeness(
-                formalization, boundary_ids
+                formalization, boundary_ids, accepted_findings
             )
             validate_specification_formalization_references(
                 validated_spec, validated_formalization
@@ -276,6 +346,11 @@ class LocalStorage:
                 "utf-8"
             ),
         )
+        if accepted_findings:
+            atomic_write_text(
+                version_dir / "accepted_findings.json",
+                _ACCEPTED_FINDINGS_ADAPTER.dump_json(accepted_findings, indent=2).decode("utf-8"),
+            )
         if versioned_scenarios is not None:
             atomic_write_text(
                 version_dir / "scenarios.json",
@@ -294,6 +369,7 @@ class LocalStorage:
             config=validated_config,
             specification=versioned_spec,
             formalization=validated_formalization,
+            accepted_findings=list(accepted_findings),
         )
 
     def load_version(self, version_id: str) -> ApprovedBaseline:

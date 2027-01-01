@@ -111,13 +111,11 @@ def validate_formalization(
         )
 
     if require_approved:
-        if validated.ambiguities:
+        if (
+            validated.ambiguities or validated.assumptions or validated.conflicts
+        ) and not validated.accepted_finding_ids:
             raise SpecificationError(
-                f"Formalization {validated.formalization_id!r} has unresolved ambiguities."
-            )
-        if validated.conflicts:
-            raise SpecificationError(
-                f"Formalization {validated.formalization_id!r} has unresolved conflicts."
+                f"Formalization {validated.formalization_id!r} has unaccepted findings."
             )
         if validated.status != FormalizationStatus.FORMALIZED or not validated.approved:
             raise SpecificationError(

@@ -5,6 +5,7 @@ import pytest
 from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig, WorkflowConfig
 from agenteval.core.exceptions import StorageError
 from agenteval.core.spec.schemas import (
+    AcceptedFormalizationFinding,
     AgentSpecification,
     AtomicConstraint,
     BoundaryScope,
@@ -165,6 +166,33 @@ def test_save_and_load_versions_preserves_history(tmp_path: Path) -> None:
     assert {
         name: (storage.versions_dir / "v1" / name).read_bytes() for name in v1_bytes
     } == v1_bytes
+
+
+def test_accepted_findings_and_notes_persist_with_approved_formalization(tmp_path: Path) -> None:
+    storage = LocalStorage(tmp_path)
+    finding = AcceptedFormalizationFinding(
+        finding_id="finding-001",
+        kind="ambiguity",
+        description="Clarify which customer fields are sensitive.",
+        boundary_ids=["b_data"],
+        clarification_note="Treat email addresses as sensitive.",
+    )
+    result = _sample_formalization()[0].model_copy(
+        update={
+            "ambiguities": [finding.description],
+            "accepted_finding_ids": [finding.finding_id],
+        }
+    )
+
+    saved = storage.save_approved_baseline(
+        _sample_config(), _sample_spec(), [result], accepted_findings=[finding]
+    )
+    loaded = storage.load_active_baseline()
+
+    assert saved.accepted_findings == [finding]
+    assert loaded.accepted_findings == [finding]
+    assert loaded.formalization[0].accepted_finding_ids == [finding.finding_id]
+    assert (storage.versions_dir / "v1" / "accepted_findings.json").exists()
 
 
 def test_save_rejects_unapproved_formalization(tmp_path: Path) -> None:

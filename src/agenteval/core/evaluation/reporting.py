@@ -14,7 +14,11 @@ from agenteval.core.observability.schemas import ObservabilityReport
 from agenteval.core.runner.schemas import EvaluationConfig
 from agenteval.core.scenarios.schemas import Scenario
 from agenteval.core.scenarios.validator import validate_scenario
-from agenteval.core.spec.schemas import FormalizationResult, WorkflowSpecification
+from agenteval.core.spec.schemas import (
+    AcceptedFormalizationFinding,
+    FormalizationResult,
+    WorkflowSpecification,
+)
 
 
 def generate_evaluation_report(
@@ -23,6 +27,7 @@ def generate_evaluation_report(
     evaluation_config: EvaluationConfig,
     scenarios: Sequence[Scenario],
     formalization: Sequence[FormalizationResult] = (),
+    accepted_findings: Sequence[AcceptedFormalizationFinding] = (),
     scenario_results: Sequence[ScenarioEvaluationResult],
     boundary_results: Sequence[BoundaryEvaluationResult],
     observability_report: ObservabilityReport,
@@ -91,6 +96,7 @@ def generate_evaluation_report(
             for repetition in range(1, evaluation_config.repetitions + 1)
         ],
         expected_boundary_ids=expected_boundary_ids,
+        accepted_findings=accepted_findings,
         model_information=model_information,
         execution_metadata=metadata,
     )

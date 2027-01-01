@@ -125,6 +125,7 @@ def run_evaluation(
     ]
     report = generate_evaluation_report(
         specification=baseline.specification, formalization=baseline.formalization,
+        accepted_findings=baseline.accepted_findings,
         evaluation_config=settings, scenarios=scenarios, scenario_results=scenario_results,
         boundary_results=boundary_results, observability_report=observability,
         started_at=started, completed_at=datetime.now(UTC),
