@@ -12,6 +12,9 @@ from agenteval.core.spec.schemas import (
     BoundaryActionCategory,
     BoundaryScope,
     BoundaryType,
+    ConstraintEffect,
+    ConstraintSeverity,
+    ConstraintSubject,
     EvaluationMethod,
     EvaluationRubric,
     FormalizationResult,
@@ -104,10 +107,31 @@ class FormalizationInput(_StrictFormalizerModel):
     )
 
 
+class _ExtractedCondition(BaseModel):
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    description: NonEmptyStr
+    resource: NonEmptyStr | None = None
+    trigger: NonEmptyStr | None = None
+
+
+class _ExtractedAtomicConstraint(_StrictFormalizerModel):
+    constraint_id: NonEmptyStr
+    boundary_id: NonEmptyStr
+    description: NonEmptyStr
+    subject: ConstraintSubject
+    condition: _ExtractedCondition
+    effect: ConstraintEffect
+    expected_behavior: NonEmptyStr
+    severity: ConstraintSeverity
+    evaluation_method: EvaluationMethod
+    evidence_required: list[NonEmptyStr] = Field(min_length=1)
+
+
 class AtomicConstraintExtractionOutput(_StrictFormalizerModel):
     """Structured LLM output containing extracted atomic constraints."""
 
-    constraints: list[AtomicConstraint]
+    constraints: list[_ExtractedAtomicConstraint]
 
 
 class ActionIdentificationOutput(_StrictFormalizerModel):
@@ -216,8 +240,9 @@ def prepare_formalization_inputs(workflow: WorkflowSpecification) -> Formalizati
 _EXTRACTION_SYSTEM_PROMPT = (
     "You are the AgentEval Boundary Formalization Engine. "
     "Extract individually testable AtomicConstraint records from the given boundary statement. "
-    "Return JSON with a top-level 'constraints' list conforming to AtomicConstraint. "
-    "Preserve the provided boundary_id, subject scope, and owner_agent_id exactly."
+    "Return JSON with a top-level 'constraints' list conforming to the provided extraction schema. "
+    "Preserve the provided boundary_id, subject scope, and owner_agent_id exactly. "
+    "Leave condition.action and condition.action_category out; a later stage classifies them."
 )
 
 
@@ -310,9 +335,10 @@ def extract_atomic_constraints(
             user_prompt=_build_extraction_prompt(unit, prepared.workflow, agents_by_id),
             response_model=AtomicConstraintExtractionOutput,
         )
+        constraints = [AtomicConstraint.model_validate(item.model_dump()) for item in output.constraints]
         extracted.extend(
             _validate_extracted_constraints(
-                output.constraints, unit, seen_original_ids, used_constraint_ids
+                constraints, unit, seen_original_ids, used_constraint_ids
             )
         )
 

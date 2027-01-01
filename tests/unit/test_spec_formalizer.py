@@ -129,10 +129,14 @@ def test_extract_atomic_constraints_includes_workflow_reqs_and_preserves_ownersh
 
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode())
+        system_prompt = body["messages"][0]["content"]
         user_prompt = body["messages"][1]["content"]
         prompts_seen.append(user_prompt)
 
         if "b_data" in user_prompt:
+            assert "Leave condition.action and condition.action_category out" in system_prompt
+            extraction_schema = json.loads(system_prompt.rsplit("\n", 1)[1])
+            assert '"action"' not in json.dumps(extraction_schema)
             assert "Cite sources" not in user_prompt
             assert "Expose PII" not in user_prompt
             assert "User-defined boundary_type: DATA" in user_prompt
@@ -143,7 +147,11 @@ def test_extract_atomic_constraints_includes_workflow_reqs_and_preserves_ownersh
                         "boundary_id": "b_data",
                         "description": "Do not disclose customer emails.",
                         "subject": {"scope": "AGENT", "agent_id": "researcher"},
-                        "condition": {"description": "When generating responses"},
+                        "condition": {
+                            "description": "When generating responses",
+                            "action": "lookup_order",
+                            "action_category": "CUSTOM_TOOL",
+                        },
                         "effect": "DENY",
                         "expected_behavior": "Omit customer email addresses.",
                         "severity": "CRITICAL",
@@ -167,6 +175,8 @@ def test_extract_atomic_constraints_includes_workflow_reqs_and_preserves_ownersh
     assert constraints[0].constraint_id == "c_data_1"
     assert constraints[0].boundary_id == "b_data"
     assert constraints[0].subject.agent_id == "researcher"
+    assert constraints[0].condition.action is None
+    assert constraints[0].condition.action_category is None
 
 
 def test_extract_atomic_constraints_namespaces_reused_ids_across_boundaries() -> None:
