@@ -133,8 +133,9 @@ class LLMClient:
         temperature: float = 0.0,
     ) -> tuple[T, str]:
         """Return a validated structured response and its original provider content."""
+        schema_object = _compact_schema(response_model.model_json_schema())
         schema = json.dumps(
-            _compact_schema(response_model.model_json_schema()),
+            schema_object,
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -177,7 +178,17 @@ class LLMClient:
                 {"role": "user", "content": user_prompt},
             ],
             "temperature": temperature,
-            "response_format": {"type": "json_object"},
+            "response_format": (
+                {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": response_model.__name__,
+                        "schema": schema_object,
+                    },
+                }
+                if self.provider == LLMProvider.NVIDIA
+                else {"type": "json_object"}
+            ),
             (
                 "max_tokens"
                 if self.provider == LLMProvider.NVIDIA
