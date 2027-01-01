@@ -310,7 +310,7 @@ def run_init(
     config_path: Path = Path("agenteval.yaml"),
     project_root: Path | None = None,
     *,
-    provider: LLMProvider | str = LLMProvider.GROQ,
+    provider: LLMProvider | str = LLMProvider.NVIDIA,
     llm_client: LLMClient | None = None,
 ) -> ApprovedBaseline:
     """Orchestrate agenteval init from config loading through approved baseline persistence."""
@@ -587,7 +587,7 @@ def review_and_approve_scenarios(
 def run_scenarios_workflow(
     project_root: Path = Path("."),
     *,
-    provider: LLMProvider | str = LLMProvider.GROQ,
+    provider: LLMProvider | str = LLMProvider.NVIDIA,
     llm_client: LLMClient | None = None,
     reuse_from: str | None = None,
 ) -> list["Scenario"]:

@@ -29,7 +29,7 @@ def init_command(
         help="Path to agenteval.yaml configuration file.",
     ),
     provider: LLMProvider = typer.Option(
-        LLMProvider.GROQ,
+        LLMProvider.NVIDIA,
         "--provider",
         "-p",
         help="LLM provider to use for boundary formalization.",
@@ -47,7 +47,7 @@ def run_command(
         help="Project root directory containing the agenteval/ baseline.",
     ),
     repetitions: int = typer.Option(1, "--repetitions", min=1),
-    provider: LLMProvider = typer.Option(LLMProvider.GROQ, "--provider", "-p"),
+    provider: LLMProvider = typer.Option(LLMProvider.NVIDIA, "--provider", "-p"),
     config: Path | None = typer.Option(None, "--config", "-c"),
     capture_full_io: bool = typer.Option(
         False,
@@ -74,7 +74,7 @@ def scenarios_command(
         help="Project root directory containing the agenteval/ baseline.",
     ),
     provider: LLMProvider = typer.Option(
-        LLMProvider.GROQ,
+        LLMProvider.NVIDIA,
         "--provider",
         "-p",
         help="LLM provider to use for scenario generation.",

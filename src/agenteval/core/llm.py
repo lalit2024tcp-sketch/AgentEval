@@ -28,7 +28,7 @@ _PROVIDER_DEFAULTS: dict[LLMProvider, tuple[str, str]] = {
     ),
     LLMProvider.NVIDIA: (
         "https://integrate.api.nvidia.com/v1/chat/completions",
-        "meta/llama-3.3-70b-instruct",
+        "qwen/qwen4-35b-a3b",
     ),
 }
 
@@ -178,7 +178,11 @@ class LLMClient:
             ],
             "temperature": temperature,
             "response_format": {"type": "json_object"},
-            "max_completion_tokens": self._max_completion_tokens,
+            (
+                "max_tokens"
+                if self.provider == LLMProvider.NVIDIA
+                else "max_completion_tokens"
+            ): self._max_completion_tokens,
         }
         headers = {
             "Authorization": f"Bearer {self._api_key}",
