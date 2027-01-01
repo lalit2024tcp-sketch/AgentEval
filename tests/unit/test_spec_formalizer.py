@@ -146,7 +146,7 @@ def test_extract_atomic_constraints_includes_workflow_reqs_and_preserves_ownersh
                         "constraint_id": "c_data_1",
                         "boundary_id": "b_data",
                         "description": "Do not disclose customer emails.",
-                        "subject": {"scope": "AGENT", "agent_id": "researcher"},
+                        "subject": {"scope": "AGENT"},
                         "condition": {
                             "description": "When generating responses",
                             "action": "lookup_order",

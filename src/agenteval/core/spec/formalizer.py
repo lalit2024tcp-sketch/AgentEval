@@ -14,7 +14,6 @@ from agenteval.core.spec.schemas import (
     BoundaryType,
     ConstraintEffect,
     ConstraintSeverity,
-    ConstraintSubject,
     EvaluationMethod,
     EvaluationRubric,
     FormalizationResult,
@@ -115,11 +114,17 @@ class _ExtractedCondition(BaseModel):
     trigger: NonEmptyStr | None = None
 
 
+class _ExtractedSubject(_StrictFormalizerModel):
+    scope: BoundaryScope
+    agent_id: NonEmptyStr | None = None
+    role: NonEmptyStr | None = None
+
+
 class _ExtractedAtomicConstraint(_StrictFormalizerModel):
     constraint_id: NonEmptyStr
     boundary_id: NonEmptyStr
     description: NonEmptyStr
-    subject: ConstraintSubject
+    subject: _ExtractedSubject
     condition: _ExtractedCondition
     effect: ConstraintEffect
     expected_behavior: NonEmptyStr
@@ -319,6 +324,15 @@ def _validate_extracted_constraints(
     return normalized
 
 
+def _to_atomic_constraint(
+    extracted: _ExtractedAtomicConstraint, unit: FormalizationUnit
+) -> AtomicConstraint:
+    data = extracted.model_dump()
+    if unit.scope == BoundaryScope.AGENT and data["subject"]["agent_id"] is None:
+        data["subject"]["agent_id"] = unit.owner_agent_id
+    return AtomicConstraint.model_validate(data)
+
+
 def extract_atomic_constraints(
     prepared: FormalizationInput,
     llm_client: LLMClient,
@@ -335,7 +349,7 @@ def extract_atomic_constraints(
             user_prompt=_build_extraction_prompt(unit, prepared.workflow, agents_by_id),
             response_model=AtomicConstraintExtractionOutput,
         )
-        constraints = [AtomicConstraint.model_validate(item.model_dump()) for item in output.constraints]
+        constraints = [_to_atomic_constraint(item, unit) for item in output.constraints]
         extracted.extend(
             _validate_extracted_constraints(
                 constraints, unit, seen_original_ids, used_constraint_ids
