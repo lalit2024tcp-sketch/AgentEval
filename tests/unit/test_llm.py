@@ -52,7 +52,9 @@ def test_create_llm_client_rejects_missing_key_or_unknown_provider() -> None:
         create_llm_client("openai", empty_settings)
 
 
-def test_generate_structured_success() -> None:
+def test_generate_structured_success(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO", logger="agenteval.core.llm")
+
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["Authorization"] == "Bearer gsk-test"
         payload = json.loads(request.content.decode())
@@ -66,10 +68,15 @@ def test_generate_structured_success() -> None:
         assert '"title"' not in system_prompt and '"description"' not in system_prompt
         return httpx.Response(
             200,
+            headers={
+                "x-ratelimit-remaining-tokens": "7000",
+                "x-ratelimit-reset-tokens": "30s",
+            },
             json={
                 "choices": [
                     {"message": {"content": '{"answer": "ok", "score": 5}'}}
-                ]
+                ],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 6, "total_tokens": 46},
             },
         )
 
@@ -83,6 +90,9 @@ def test_generate_structured_success() -> None:
         )
 
     assert result == _SampleOutput(answer="ok", score=5)
+    assert "stage=_SampleOutput" in caplog.text
+    assert "prompt_tokens=40" in caplog.text and "total_tokens=46" in caplog.text
+    assert "Check status." not in caplog.text and "gsk-test" not in caplog.text
 
 
 def test_groq_waits_for_token_budget_before_next_request(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -116,6 +126,45 @@ def test_groq_waits_for_token_budget_before_next_request(monkeypatch: pytest.Mon
 
     assert calls == 2
     assert waits == [1.75]
+
+
+def test_groq_pacing_uses_actual_prompt_usage_and_safety_margin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = 0
+    waits: list[float] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        headers = (
+            {"x-ratelimit-remaining-tokens": "6000", "x-ratelimit-reset-tokens": "2s"}
+            if calls == 1
+            else {}
+        )
+        usage = {"prompt_tokens": 4000, "completion_tokens": 10, "total_tokens": 4010}
+        return httpx.Response(
+            200,
+            headers=headers,
+            json={
+                "choices": [{"message": {"content": '{"answer":"ok","score":1}'}}],
+                "usage": usage,
+            },
+        )
+
+    monkeypatch.setattr("agenteval.core.llm.time.sleep", waits.append)
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with _mock_client(handler) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        for _ in range(2):
+            client.generate_structured(
+                system_prompt="sys",
+                user_prompt="usr",
+                response_model=_SampleOutput,
+            )
+
+    assert calls == 2
+    assert waits == [2.25]
 
 
 def test_schema_compaction_preserves_title_and_description_fields() -> None:

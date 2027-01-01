@@ -228,8 +228,6 @@ def _build_extraction_prompt(
 ) -> str:
     lines = [
         f"Workflow: {workflow.workflow_id} ({workflow.name}) - {workflow.description}",
-        f"Workflow should_do: {workflow.should_do}",
-        f"Workflow should_not_do: {workflow.should_not_do}",
         f"Target boundary_id: {unit.boundary_id}",
         f"Scope: {unit.scope.value}",
     ]

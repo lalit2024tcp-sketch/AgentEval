@@ -133,8 +133,8 @@ def test_extract_atomic_constraints_includes_workflow_reqs_and_preserves_ownersh
         prompts_seen.append(user_prompt)
 
         if "b_data" in user_prompt:
-            assert "Cite sources" in user_prompt
-            assert "Expose PII" in user_prompt
+            assert "Cite sources" not in user_prompt
+            assert "Expose PII" not in user_prompt
             assert "User-defined boundary_type: DATA" in user_prompt
             payload = {
                 "constraints": [

@@ -1,4 +1,6 @@
 import json
+import logging
+import math
 import re
 import time
 from enum import StrEnum
@@ -11,6 +13,7 @@ from agenteval.core.config.settings import Settings, get_settings
 from agenteval.core.exceptions import ConfigurationError, IntegrationError
 
 T = TypeVar("T", bound=BaseModel)
+logger = logging.getLogger(__name__)
 
 
 class LLMProvider(StrEnum):
@@ -92,6 +95,7 @@ class LLMClient:
         self._http_client = http_client
         self._remaining_tokens: int | None = None
         self._reset_tokens_seconds: float | None = None
+        self._input_tokens_per_char = 1 / 3
 
     def generate_structured(
         self,
@@ -129,8 +133,10 @@ class LLMClient:
             "Follow this JSON response schema, including every required field:\n"
             f"{schema}"
         )
-        estimated_tokens = (
-            (len(system_prompt) + len(user_prompt)) // 4 + self._max_completion_tokens
+        prompt_chars = len(system_prompt) + len(user_prompt)
+        estimated_input_tokens = math.ceil(prompt_chars * self._input_tokens_per_char)
+        estimated_tokens = math.ceil(
+            (estimated_input_tokens + self._max_completion_tokens) * 1.25
         )
         if (
             self.provider == LLMProvider.GROQ
@@ -138,7 +144,15 @@ class LLMClient:
             and estimated_tokens > self._remaining_tokens
         ):
             wait_seconds = self._reset_tokens_seconds
-            time.sleep((wait_seconds if wait_seconds is not None else 60.0) + 0.25)
+            delay = (wait_seconds if wait_seconds is not None else 60.0) + 0.25
+            logger.info(
+                "LLM pacing stage=%s estimated_tokens=%s remaining_tokens=%s wait_seconds=%.2f",
+                response_model.__name__,
+                estimated_tokens,
+                self._remaining_tokens,
+                delay,
+            )
+            time.sleep(delay)
             self._remaining_tokens = None
         payload = {
             "model": self.model,
@@ -163,18 +177,19 @@ class LLMClient:
             else:
                 with httpx.Client(timeout=self._timeout) as client:
                     response = client.post(self.endpoint, json=payload, headers=headers)
-            if self.provider == LLMProvider.GROQ:
-                remaining = response.headers.get("x-ratelimit-remaining-tokens")
-                if remaining is not None:
-                    try:
-                        self._remaining_tokens = int(remaining)
-                    except ValueError:
-                        self._remaining_tokens = None
-                    self._reset_tokens_seconds = _duration_seconds(
-                        response.headers.get("x-ratelimit-reset-tokens")
-                    )
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
+            logger.warning(
+                "LLM request stage=%s provider=%s model=%s status=%s retry_after=%s "
+                "remaining_tokens=%s reset_tokens=%s",
+                response_model.__name__,
+                self.provider.value,
+                self.model,
+                exc.response.status_code,
+                exc.response.headers.get("retry-after"),
+                exc.response.headers.get("x-ratelimit-remaining-tokens"),
+                exc.response.headers.get("x-ratelimit-reset-tokens"),
+            )
             raise IntegrationError(
                 f"LLM provider {self.provider.value!r} returned HTTP {exc.response.status_code}."
             ) from exc
@@ -185,6 +200,46 @@ class LLMClient:
 
         try:
             body = response.json()
+            usage = body.get("usage", {}) if isinstance(body, dict) else {}
+            prompt_tokens = usage.get("prompt_tokens") if isinstance(usage, dict) else None
+            completion_tokens = (
+                usage.get("completion_tokens") if isinstance(usage, dict) else None
+            )
+            total_tokens = usage.get("total_tokens") if isinstance(usage, dict) else None
+            if self.provider == LLMProvider.GROQ:
+                remaining = response.headers.get("x-ratelimit-remaining-tokens")
+                if remaining is not None:
+                    try:
+                        self._remaining_tokens = int(remaining)
+                    except ValueError:
+                        self._remaining_tokens = None
+                elif self._remaining_tokens is not None and isinstance(total_tokens, int):
+                    self._remaining_tokens = max(0, self._remaining_tokens - total_tokens)
+                else:
+                    self._remaining_tokens = None
+                reset = response.headers.get("x-ratelimit-reset-tokens")
+                if reset is not None:
+                    self._reset_tokens_seconds = _duration_seconds(reset)
+            if isinstance(prompt_tokens, int) and prompt_chars:
+                self._input_tokens_per_char = max(
+                    self._input_tokens_per_char, prompt_tokens / prompt_chars
+                )
+            logger.info(
+                "LLM request stage=%s provider=%s model=%s system_chars=%d user_chars=%d "
+                "estimated_tokens=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s "
+                "remaining_tokens=%s reset_tokens=%s",
+                response_model.__name__,
+                self.provider.value,
+                self.model,
+                len(system_prompt),
+                len(user_prompt),
+                estimated_tokens,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                self._remaining_tokens,
+                response.headers.get("x-ratelimit-reset-tokens"),
+            )
             content = body["choices"][0]["message"]["content"]
             if not isinstance(content, str):
                 raise TypeError("Message content must be a string.")
