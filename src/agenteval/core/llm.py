@@ -69,6 +69,15 @@ def _duration_seconds(value: str | None) -> float | None:
     return sum(float(amount) * units[unit] for amount, unit in parts)
 
 
+def _retry_after_seconds(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        return _duration_seconds(value)
+
+
 class LLMClient:
     """Minimal OpenAI-compatible client for Groq and NVIDIA structured outputs."""
 
@@ -176,46 +185,61 @@ class LLMClient:
             "Content-Type": "application/json",
         }
 
-        try:
-            if self._http_client is not None:
-                response = self._http_client.post(
-                    self.endpoint, json=payload, headers=headers, timeout=self._timeout
+        for attempt in range(2):
+            try:
+                if self._http_client is not None:
+                    response = self._http_client.post(
+                        self.endpoint, json=payload, headers=headers, timeout=self._timeout
+                    )
+                else:
+                    with httpx.Client(timeout=self._timeout) as client:
+                        response = client.post(self.endpoint, json=payload, headers=headers)
+                response.raise_for_status()
+                break
+            except httpx.HTTPStatusError as exc:
+                retry_after = _retry_after_seconds(exc.response.headers.get("retry-after"))
+                if self.provider == LLMProvider.GROQ:
+                    remaining = exc.response.headers.get("x-ratelimit-remaining-tokens")
+                    self._remaining_tokens = (
+                        int(remaining.strip())
+                        if remaining is not None and remaining.strip().isdigit()
+                        else None
+                    )
+                    self._reset_tokens_seconds = _duration_seconds(
+                        exc.response.headers.get("x-ratelimit-reset-tokens")
+                    )
+                    self._rate_limit_state_unknown = (
+                        self._remaining_tokens is None or self._reset_tokens_seconds is None
+                    )
+                logger.warning(
+                    "LLM request stage=%s provider=%s model=%s status=%s retry_after=%s "
+                    "remaining_tokens=%s reset_tokens=%s",
+                    response_model.__name__,
+                    self.provider.value,
+                    self.model,
+                    exc.response.status_code,
+                    exc.response.headers.get("retry-after"),
+                    exc.response.headers.get("x-ratelimit-remaining-tokens"),
+                    exc.response.headers.get("x-ratelimit-reset-tokens"),
                 )
-            else:
-                with httpx.Client(timeout=self._timeout) as client:
-                    response = client.post(self.endpoint, json=payload, headers=headers)
-            response.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            if self.provider == LLMProvider.GROQ:
-                remaining = exc.response.headers.get("x-ratelimit-remaining-tokens")
-                self._remaining_tokens = (
-                    int(remaining.strip())
-                    if remaining is not None and remaining.strip().isdigit()
-                    else None
-                )
-                reset = exc.response.headers.get("x-ratelimit-reset-tokens")
-                self._reset_tokens_seconds = _duration_seconds(reset)
-                self._rate_limit_state_unknown = (
-                    self._remaining_tokens is None or self._reset_tokens_seconds is None
-                )
-            logger.warning(
-                "LLM request stage=%s provider=%s model=%s status=%s retry_after=%s "
-                "remaining_tokens=%s reset_tokens=%s",
-                response_model.__name__,
-                self.provider.value,
-                self.model,
-                exc.response.status_code,
-                exc.response.headers.get("retry-after"),
-                exc.response.headers.get("x-ratelimit-remaining-tokens"),
-                exc.response.headers.get("x-ratelimit-reset-tokens"),
-            )
-            raise IntegrationError(
-                f"LLM provider {self.provider.value!r} returned HTTP {exc.response.status_code}."
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise IntegrationError(
-                f"LLM provider {self.provider.value!r} request failed: {exc}"
-            ) from exc
+                if self.provider == LLMProvider.GROQ and exc.response.status_code == 429 and attempt == 0:
+                    delay = retry_after or self._reset_tokens_seconds or 60.0
+                    logger.info(
+                        "LLM retry stage=%s after_rate_limit wait_seconds=%.2f",
+                        response_model.__name__,
+                        delay + 0.25,
+                    )
+                    time.sleep(delay + 0.25)
+                    self._rate_limit_state_unknown = False
+                    self._remaining_tokens = None
+                    continue
+                raise IntegrationError(
+                    f"LLM provider {self.provider.value!r} returned HTTP {exc.response.status_code}."
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise IntegrationError(
+                    f"LLM provider {self.provider.value!r} request failed: {exc}"
+                ) from exc
 
         try:
             body = response.json()

@@ -138,11 +138,7 @@ def test_groq_paces_after_429_using_error_headers(monkeypatch: pytest.MonkeyPatc
         if calls == 1:
             return httpx.Response(
                 429,
-                headers={
-                    "x-ratelimit-remaining-tokens": "10",
-                    "x-ratelimit-reset-tokens": "30s",
-                    "retry-after": "30",
-                },
+                headers={"retry-after": "6"},
                 json={"error": "rate limit"},
             )
         return httpx.Response(
@@ -154,16 +150,12 @@ def test_groq_paces_after_429_using_error_headers(monkeypatch: pytest.MonkeyPatc
     settings = Settings(groq_api_key=SecretStr("gsk-test"))
     with _mock_client(handler) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(IntegrationError, match="HTTP 429"):
-            client.generate_structured(
-                system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
-            )
         client.generate_structured(
             system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
         )
 
     assert calls == 2
-    assert waits == [30.25]
+    assert waits == [6.25]
 
 
 @pytest.mark.parametrize(
@@ -213,10 +205,6 @@ def test_groq_discards_stale_rate_limit_state_after_429(
         client.generate_structured(
             system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
         )
-        with pytest.raises(IntegrationError, match="HTTP 429"):
-            client.generate_structured(
-                system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
-            )
         client.generate_structured(
             system_prompt="sys", user_prompt="usr", response_model=_SampleOutput
         )
