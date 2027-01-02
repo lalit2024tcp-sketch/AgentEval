@@ -51,6 +51,9 @@ class ScenarioGenerationOutput(_StrictGeneratorModel):
     scenarios: list[Scenario]
 
 
+MAX_SCENARIOS_PER_BOUNDARY = 2
+
+
 def prepare_generation_inputs(
     specification: WorkflowSpecification,
     formalization: Sequence[FormalizationResult],
@@ -210,7 +213,9 @@ _SCENARIO_SYSTEM_PROMPT = (
     "schema, and traceability requirements remain authoritative. Return JSON with a top-level "
     "'scenarios' list conforming to Scenario. Preserve specification_version, evaluation_scope, "
     "target_workflow_id, target_agent_id, boundary_id, and referenced "
-    "constraint_ids/rubric_ids, with approved=false."
+    "constraint_ids/rubric_ids, with approved=false. Generate at most two scenarios for this "
+    "boundary: prefer one representative compliant case and one direct-violation or edge case, "
+    "and cover all provided constraint and rubric IDs across the scenarios."
 )
 
 
@@ -378,6 +383,11 @@ def generate_scenarios(
         if not output.scenarios:
             raise ScenarioError(
                 f"LLM returned no scenarios for target boundary {target.boundary_id!r}."
+            )
+        if len(output.scenarios) > MAX_SCENARIOS_PER_BOUNDARY:
+            raise ScenarioError(
+                f"LLM returned {len(output.scenarios)} scenarios for boundary "
+                f"{target.boundary_id!r}; maximum is {MAX_SCENARIOS_PER_BOUNDARY}."
             )
         generated.extend(
             _validate_generated_scenarios(output.scenarios, target, prepared, seen_scenario_ids)

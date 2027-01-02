@@ -462,6 +462,28 @@ def test_generate_scenarios_rejects_malformed_provider_outputs(raw_content: str)
             generate_scenarios(prepared, client)
 
 
+def test_generate_scenarios_caps_each_boundary_at_two() -> None:
+    spec, formalization = _spec_and_formalization()
+    prepared = prepare_generation_inputs(spec, formalization)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompt = json.loads(request.content.decode())["messages"][0]["content"]
+        assert "at most two scenarios for this boundary" in prompt
+        payload = {
+            "scenarios": [
+                _valid_wf_scenario_dict(scenario_id=f"sc_{index}") for index in range(3)
+            ]
+        }
+        content = json.dumps(payload)
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        with pytest.raises(ScenarioError, match="maximum is 2"):
+            generate_scenarios(prepared, client)
+
+
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [

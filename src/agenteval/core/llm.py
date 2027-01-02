@@ -349,7 +349,7 @@ def create_llm_client(
         max_completion_tokens=(
             max_completion_tokens
             if max_completion_tokens is not None
-            else (4096 if resolved_provider == LLMProvider.NVIDIA else 2048)
+            else (8192 if resolved_provider == LLMProvider.NVIDIA else 2048)
         ),
         http_client=http_client,
     )

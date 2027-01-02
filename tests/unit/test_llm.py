@@ -318,6 +318,23 @@ def test_groq_uses_conservative_wait_without_valid_reset_header(
 def test_generate_structured_handles_http_and_invalid_responses() -> None:
     settings = Settings(nvidia_api_key=SecretStr("nvapi-test"))
 
+    def success_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode())
+        assert payload["max_tokens"] == 8192
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"answer":"ok","score":1}'}}]},
+        )
+
+    with _mock_client(success_handler) as http_client:
+        client = create_llm_client(LLMProvider.NVIDIA, settings, http_client=http_client)
+        result = client.generate_structured(
+            system_prompt="sys",
+            user_prompt="usr",
+            response_model=_SampleOutput,
+        )
+    assert result == _SampleOutput(answer="ok", score=1)
+
     def error_handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(503, json={"error": "unavailable"})
 
