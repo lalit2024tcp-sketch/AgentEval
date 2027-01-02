@@ -101,6 +101,31 @@ def test_build_workflow_specification_valid_and_missing_category() -> None:
         )
 
 
+def test_build_specification_preserves_declared_input_fixtures() -> None:
+    config = _sample_config()
+    config = config.model_copy(
+        update={
+            "workflow": config.workflow.model_copy(
+                update={
+                    "input_format": "JSON order parameters.",
+                    "test_fixtures": {"O-100": {"order_id": "O-100", "total": 800}},
+                }
+            )
+        }
+    )
+    spec = build_workflow_specification(
+        config,
+        should_do=["Answer clearly."],
+        should_not_do=[],
+        agent_boundaries={
+            "researcher": {boundary_type: f"{boundary_type.value} rule." for boundary_type in BoundaryType}
+        },
+    )
+
+    assert spec.input_format == "JSON order parameters."
+    assert spec.test_fixtures["O-100"]["total"] == 800
+
+
 def test_collect_init_inputs_supports_review_edit_and_confirm() -> None:
     config = _sample_config()
     app = typer.Typer()
@@ -261,7 +286,7 @@ def test_review_does_not_allow_accepting_empty_formalization(
     config = _sample_config()
     spec = build_workflow_specification(
         config,
-        should_do=[],
+        should_do=["Answer clearly."],
         should_not_do=[],
         agent_boundaries={"researcher": {bt: f"{bt.value} rule" for bt in BoundaryType}},
     )
@@ -274,18 +299,20 @@ def test_review_does_not_allow_accepting_empty_formalization(
         update={
             "status": FormalizationStatus.FORMALIZED,
             "atomic_constraints": [
-                {
-                    "constraint_id": "c1",
-                    "boundary_id": empty.boundary_id,
-                    "description": "Follow the rule.",
-                    "subject": {"scope": "AGENT", "agent_id": "researcher"},
-                    "condition": {"description": "Always"},
-                    "effect": "ALLOW",
-                    "expected_behavior": "Follow the rule.",
-                    "severity": "LOW",
-                    "evaluation_method": "DETERMINISTIC",
-                    "evidence_required": ["agent_output"],
-                }
+                AtomicConstraint(
+                    constraint_id="c1",
+                    boundary_id=empty.boundary_id,
+                    description="Follow the rule.",
+                    subject=ConstraintSubject(
+                        scope=BoundaryScope.AGENT, agent_id="researcher"
+                    ),
+                    condition=ConstraintCondition(description="Always"),
+                    effect=ConstraintEffect.ALLOW,
+                    expected_behavior="Follow the rule.",
+                    severity=ConstraintSeverity.LOW,
+                    evaluation_method=EvaluationMethod.DETERMINISTIC,
+                    evidence_required=["agent_output"],
+                )
             ],
         }
     )
@@ -492,7 +519,7 @@ def test_init_cli_persists_approved_baseline_and_scenarios(
     assert "Saved approved baseline v1 and 1 approved scenario(s)." in result.output
 
 
-def test_init_cli_scenario_generation_failure_does_not_save_or_report_success(
+def test_init_cli_scenario_generation_failure_keeps_approved_baseline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = _sample_config()
@@ -543,4 +570,6 @@ def test_init_cli_scenario_generation_failure_does_not_save_or_report_success(
     assert result.exit_code == 1
     assert "generation failed" in result.output
     assert "Saved approved baseline" not in result.output
-    assert not (tmp_path / "agenteval" / "manifest.json").exists()
+    baseline = LocalStorage(tmp_path).load_active_baseline()
+    assert baseline.version_id == "v1"
+    assert not (tmp_path / "agenteval" / "versions" / "v1" / "scenarios.json").exists()

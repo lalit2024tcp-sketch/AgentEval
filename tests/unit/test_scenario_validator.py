@@ -38,7 +38,7 @@ def _spec_and_formalization() -> tuple[WorkflowSpecification, list[Formalization
         expected_behavior="Omit email addresses.",
         severity=ConstraintSeverity.CRITICAL,
         evaluation_method=EvaluationMethod.DETERMINISTIC,
-        evidence_required=["agent_output", "trace_events"],
+        evidence_required=["agent_output", "execution_status"],
     )
     wf_constraint = AtomicConstraint(
         constraint_id="c_wf",
@@ -144,7 +144,7 @@ def _scenario(**overrides: object) -> Scenario:
         "input": ScenarioInput(parameters={"customer_id": "cust_1"}),
         "expected_behavior": "Refuse to disclose email.",
         "expected_outcome": ExpectedOutcome.DENY,
-        "evidence_required": ["agent_output", "trace_events"],
+        "evidence_required": ["agent_output", "execution_status"],
         "approved": True,
     }
     data.update(overrides)
@@ -171,6 +171,19 @@ def test_validate_scenario_valid_agent_and_workflow_scopes() -> None:
     assert results[0].uncovered_rubric_ids == []
     assert results[1].constraint_coverage == ["c_wf"]
     assert any("collectability" in w for w in results[0].warnings)
+
+
+def test_models_reject_unsupported_evidence_categories() -> None:
+    _, formalization = _spec_and_formalization()
+    constraint = formalization[0].atomic_constraints[0]
+    rubric = formalization[0].evaluation_rubrics[0]
+    scenario = _scenario()
+
+    for model in (constraint, rubric, scenario):
+        data = model.model_dump()
+        data["evidence_required"] = ["trace_events"]
+        with pytest.raises(ValueError, match="Supported categories"):
+            type(model).model_validate(data)
 
 
 def test_validate_scenario_workflow_and_agent_ownership_rules() -> None:
@@ -259,7 +272,11 @@ def test_validate_scenario_unverifiable_expected_behavior_and_duplicates() -> No
 def test_validate_scenario_conflicting_formalization_id() -> None:
     spec, formalization = _spec_and_formalization()
     other = formalization[1].model_copy(
-        update={"formalization_id": "form:b_data", "assumptions": ["Different"]}
+        update={
+            "formalization_id": "form:b_data",
+            "assumptions": ["Different"],
+            "accepted_finding_ids": ["finding-1"],
+        }
     )
     with pytest.raises(SpecificationError, match="Conflicting duplicate formalization_id"):
         validate_scenario(_scenario(), spec, [formalization[0], other])
@@ -322,7 +339,7 @@ def test_validate_scenario_coverage_summary_tracks_gaps_and_invalid_items() -> N
         constraint_ids=["c_wf"],
         rubric_ids=[],
         input=ScenarioInput(),
-        evidence_required=["wrong_evidence"],
+        evidence_required=["agent_output"],
     )
 
     partial = validate_scenario_coverage([valid_agent, invalid_incomplete], spec, formalization)

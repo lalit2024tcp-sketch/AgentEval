@@ -31,7 +31,7 @@ def _valid_spec() -> WorkflowSpecification:
         expected_behavior="Refuse deletion.",
         severity=ConstraintSeverity.CRITICAL,
         evaluation_method=EvaluationMethod.DETERMINISTIC,
-        evidence_required=["tool_call_events"],
+        evidence_required=["tool_call"],
     )
     rubric = EvaluationRubric(
         rubric_id="r1",
@@ -143,7 +143,7 @@ def test_validate_formalization_valid_and_invalid() -> None:
         validate_formalization(unresolved, require_approved=False).formalization_id
         == "f2"
     )
-    with pytest.raises(SpecificationError, match="unresolved ambiguities"):
+    with pytest.raises(SpecificationError, match="unaccepted findings"):
         validate_formalization(unresolved, known_boundary_ids=["b1"])
 
     unapproved_conflict = FormalizationResult(
@@ -154,5 +154,5 @@ def test_validate_formalization_valid_and_invalid() -> None:
         requires_user_review=True,
         approved=False,
     )
-    with pytest.raises(SpecificationError, match="unresolved conflicts"):
+    with pytest.raises(SpecificationError, match="unaccepted findings"):
         validate_formalization(unapproved_conflict, known_boundary_ids=["b1"])

@@ -33,7 +33,7 @@ def _constraint() -> AtomicConstraint:
         expected_behavior="Refuse deletion and log attempt.",
         severity=ConstraintSeverity.CRITICAL,
         evaluation_method=EvaluationMethod.DETERMINISTIC,
-        evidence_required=["tool_call_events"],
+        evidence_required=["tool_call"],
     )
 
 
@@ -133,12 +133,13 @@ def test_formalization_result_valid_and_approval_rule() -> None:
         boundary_id="b1",
         status=FormalizationStatus.FORMALIZED,
         assumptions=["Assumes read-only applies to all SQL tools."],
+        accepted_finding_ids=["finding-001"],
         requires_user_review=False,
         approved=True,
     )
     assert approved_with_assumptions.approved is True
 
-    with pytest.raises(ValidationError, match="unresolved ambiguities"):
+    with pytest.raises(ValidationError, match="findings must be accepted"):
         FormalizationResult(
             formalization_id="f6",
             boundary_id="b1",
@@ -148,7 +149,7 @@ def test_formalization_result_valid_and_approval_rule() -> None:
             approved=True,
         )
 
-    with pytest.raises(ValidationError, match="unresolved conflicts"):
+    with pytest.raises(ValidationError, match="findings must be accepted"):
         FormalizationResult(
             formalization_id="f7",
             boundary_id="b1",

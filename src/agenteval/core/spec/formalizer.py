@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from agenteval.core.exceptions import IntegrationError, SpecificationError
 from agenteval.core.llm import LLMClient
@@ -19,7 +19,9 @@ from agenteval.core.spec.schemas import (
     FormalizationResult,
     FormalizationStatus,
     NonEmptyStr,
+    SUPPORTED_EVIDENCE_REQUIREMENTS,
     WorkflowSpecification,
+    validate_evidence_requirements,
 )
 from agenteval.core.spec.validator import validate_formalization, validate_specification
 
@@ -131,6 +133,8 @@ class _ExtractedAtomicConstraint(_StrictFormalizerModel):
     severity: ConstraintSeverity
     evaluation_method: EvaluationMethod
     evidence_required: list[NonEmptyStr] = Field(min_length=1)
+
+    _validate_evidence = field_validator("evidence_required")(validate_evidence_requirements)
 
 
 class AtomicConstraintExtractionOutput(_StrictFormalizerModel):
@@ -248,7 +252,8 @@ _EXTRACTION_SYSTEM_PROMPT = (
     "Return JSON with a top-level 'constraints' list conforming to the provided extraction schema. "
     "Preserve the provided boundary_id and subject scope. For AGENT scope, put the target agent ID "
     "in subject.agent_id; owner_agent_id is input metadata and must not be an output field. "
-    "Leave condition.action and condition.action_category out; a later stage classifies them."
+    "Leave condition.action and condition.action_category out; a later stage classifies them. "
+    f"Use only these evidence_required categories: {', '.join(sorted(SUPPORTED_EVIDENCE_REQUIREMENTS))}."
 )
 
 
@@ -546,7 +551,8 @@ _RUBRIC_SYSTEM_PROMPT = (
     "You are the AgentEval Boundary Formalization Engine. "
     "Generate a structured EvaluationRubric for the given AtomicConstraint. "
     "Return JSON with a top-level 'rubric' object conforming to EvaluationRubric. "
-    "Preserve the provided boundary_id exactly."
+    "Preserve the provided boundary_id exactly. "
+    f"Use only these evidence_required categories: {', '.join(sorted(SUPPORTED_EVIDENCE_REQUIREMENTS))}."
 )
 
 

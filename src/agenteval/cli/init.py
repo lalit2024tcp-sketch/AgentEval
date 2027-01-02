@@ -31,6 +31,7 @@ from agenteval.integrations.langgraph.workflow_loader import load_workflow
 from agenteval.storage.local_storage import (
     ApprovedBaseline,
     LocalStorage,
+    save_approved_scenarios,
 )
 
 
@@ -90,6 +91,8 @@ def build_workflow_specification(
         should_do=cleaned_should_do,
         should_not_do=cleaned_should_not_do,
         agents=agents,
+        input_format=config.workflow.input_format,
+        test_fixtures=config.workflow.test_fixtures,
         version=version,
     )
     return validate_specification(spec)
@@ -426,19 +429,23 @@ def run_init(
         config, spec, client
     )
 
+    baseline = storage.save_approved_baseline(
+        config,
+        approved_spec,
+        approved_results,
+        accepted_findings=accepted_findings,
+    )
+
     prepared = prepare_generation_inputs(approved_spec, approved_results)
     candidates = generate_scenarios(prepared, client)
     approved_scenarios = review_and_approve_scenarios(
         candidates, approved_spec, approved_results
     )
-
-    baseline = storage.save_approved_baseline(
-        config,
-        approved_spec,
-        approved_results,
-        approved_scenarios=approved_scenarios,
-        accepted_findings=accepted_findings,
-    )
+    versioned_scenarios = [
+        scenario.model_copy(update={"specification_version": baseline.version_id})
+        for scenario in approved_scenarios
+    ]
+    save_approved_scenarios(storage, baseline.version_id, versioned_scenarios)
     typer.echo(
         f"Saved approved baseline {baseline.version_id} and "
         f"{len(approved_scenarios)} approved scenario(s)."
@@ -449,6 +456,8 @@ def run_init(
 def _display_scenario_review(
     scenarios: Sequence["Scenario"],
     summary: "ScenarioCoverageSummary",
+    specification: WorkflowSpecification,
+    formalization: Sequence[FormalizationResult] | None,
 ) -> None:
     typer.echo("\n--- Scenario Review ---")
     typer.echo(
@@ -459,6 +468,26 @@ def _display_scenario_review(
         typer.echo(f"  Uncovered constraints: {summary.uncovered_constraint_ids}")
     if summary.uncovered_rubric_ids:
         typer.echo(f"  Uncovered rubrics: {summary.uncovered_rubric_ids}")
+
+    agent_boundary_ids = {
+        boundary.boundary_id
+        for agent in specification.agents
+        for boundary in agent.boundaries
+    }
+    untested_agent_rules = [
+        rule_id
+        for result in formalization or ()
+        if result.boundary_id in agent_boundary_ids
+        for rule_id in [
+            *(constraint.constraint_id for constraint in result.atomic_constraints),
+            *(rubric.rubric_id for rubric in result.evaluation_rubrics),
+        ]
+    ]
+    if untested_agent_rules:
+        typer.echo(
+            "  Agent-level rules remain untested because isolated agent execution "
+            f"is unsupported: {untested_agent_rules}"
+        )
 
     for idx, (sc, res) in enumerate(zip(scenarios, summary.results, strict=True), start=1):
         status = "VALID" if res.is_valid else "INVALID"
@@ -625,11 +654,14 @@ def review_and_approve_scenarios(
     current = [sc.model_copy(update={"approved": False}) for sc in scenarios]
 
     while True:
+        if not current:
+            typer.echo("No workflow scenarios remain to approve; agent-level rules are untested.")
+            raise typer.Abort()
         summary = validate_scenario_coverage(current, specification, formalization)
-        _display_scenario_review(current, summary)
+        _display_scenario_review(current, summary, specification, formalization)
 
         action = str(
-            typer.prompt("Choose action ('approve', 'edit', or 'reject')", default="reject")
+            typer.prompt("Choose action ('approve', 'edit', 'drop', or 'reject')")
         ).strip().lower()
 
         if action == "reject":
@@ -648,10 +680,41 @@ def review_and_approve_scenarios(
                 typer.echo(f"Scenario number out of range: {raw_index!r}")
             continue
 
+        if action == "drop":
+            raw_index = str(typer.prompt("Scenario number to drop")).strip()
+            try:
+                index = int(raw_index) - 1
+            except ValueError:
+                typer.echo(f"Invalid scenario number: {raw_index!r}")
+                continue
+            if 0 <= index < len(current):
+                removed = current.pop(index)
+                typer.echo(f"Dropped scenario {removed.scenario_id!r}.")
+            else:
+                typer.echo(f"Scenario number out of range: {raw_index!r}")
+            continue
+
         if action == "approve":
             if summary.invalid_scenarios > 0:
-                typer.echo("Approval blocked: invalid scenarios must be fixed before approval.")
-                continue
+                invalid_indices = {
+                    index
+                    for index, result in enumerate(summary.results)
+                    if not result.is_valid
+                }
+                if not typer.confirm(
+                    f"Drop {len(invalid_indices)} invalid scenario(s) and approve the valid rest?",
+                    default=False,
+                ):
+                    continue
+                current = [
+                    scenario
+                    for index, scenario in enumerate(current)
+                    if index not in invalid_indices
+                ]
+                if not current:
+                    typer.echo("Approval blocked: no valid scenarios remain.")
+                    continue
+                summary = validate_scenario_coverage(current, specification, formalization)
             if not summary.has_full_coverage:
                 typer.echo("Partial coverage is allowed; uncovered requirements will remain untested.")
             prompt = (

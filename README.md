@@ -17,7 +17,11 @@ Observability reports summarize an evaluation and do not prove complete coverage
 
 The runner records lifecycle events and accepts workflow-emitted LangChain custom events named `agenteval.execution_event`. Event data must include `event_type` and may include `agent_id`, `action`, `resource`, and `metadata`; the runner adds execution, scenario, repetition, and timestamp fields. The sample workflow shows a blocked tool event. AgentEval does not automatically instrument arbitrary tool calls, data access, or disclosure, so integrations must emit events for those operations. Missing matching evidence can leave a deterministic result `INCONCLUSIVE`.
 
-The current LangGraph adapter does not support reliable isolated execution of standard compiled `Pregel` graphs. Agent-scoped scenarios using that adapter are recorded as failed executions and included in the report. Workflow-scoped execution remains available.
+The current LangGraph adapter does not support reliable isolated execution of standard compiled `Pregel` graphs. Agent-level rules are not converted into scenarios yet and are reported as untested. Workflow-scoped execution remains available.
+
+### Scenario inputs and fixtures
+
+Declare the workflow input format and stable test fixtures under `workflow` in `agenteval.yaml`. Scenario generation can select only declared fixture IDs; AgentEval fills scenario parameters from the fixture data instead of asking the model to invent values. See `agenteval.yaml.example` for an orders example.
 
 ## Setup
 

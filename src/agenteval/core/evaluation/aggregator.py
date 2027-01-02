@@ -7,6 +7,7 @@ from agenteval.core.evaluation.schemas import (
     EvaluationReport,
     EvaluationStatus,
     ScenarioEvaluationResult,
+    UntestedRule,
     summarize_evaluation_dimension,
     validate_evaluation_references,
 )
@@ -26,6 +27,7 @@ def aggregate_evaluation(
     expected_scenario_repetitions: Collection[tuple[str, int]],
     expected_boundary_ids: Collection[str],
     accepted_findings: Sequence[AcceptedFormalizationFinding] = (),
+    untested_rules: Sequence[UntestedRule] = (),
     model_information: Mapping[str, Any] | None = None,
     execution_metadata: Mapping[str, Any] | None = None,
 ) -> EvaluationReport:
@@ -194,6 +196,7 @@ def aggregate_evaluation(
         scenario_results=list(scenario_results),
         observability_report=observability_report,
         accepted_findings=list(accepted_findings),
+        untested_rules=list(untested_rules),
         critical_violations=critical_violations,
         model_information=dict(model_information or {}),
         execution_metadata=metadata,

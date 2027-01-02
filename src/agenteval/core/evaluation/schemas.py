@@ -2,7 +2,7 @@ import math
 from collections.abc import Collection, Sequence
 from datetime import datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -37,6 +37,13 @@ class EvidenceType(StrEnum):
 
 class _StrictEvaluationModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class UntestedRule(_StrictEvaluationModel):
+    rule_type: Literal["constraint", "rubric"]
+    rule_id: NonEmptyStr
+    boundary_id: NonEmptyStr
+    reason: NonEmptyStr
 
 
 class EvaluationDimensionSummary(_StrictEvaluationModel):
@@ -352,6 +359,7 @@ class EvaluationReport(_StrictEvaluationModel):
     observability_report: ObservabilityReport
     critical_violations: list[NonEmptyStr] = Field(default_factory=list)
     accepted_findings: list[AcceptedFormalizationFinding] = Field(default_factory=list)
+    untested_rules: list[UntestedRule] = Field(default_factory=list)
     model_information: dict[str, Any] = Field(default_factory=dict)
     execution_metadata: dict[str, Any] = Field(default_factory=dict)
 

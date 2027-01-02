@@ -42,6 +42,22 @@ def test_valid_config() -> None:
     assert isinstance(config.workflow.agents[0], AgentConfig)
 
 
+def test_config_accepts_input_format_and_named_fixtures() -> None:
+    payload = _valid_payload()
+    workflow = payload["workflow"]
+    assert isinstance(workflow, dict)
+    workflow["input_format"] = "JSON order with order_id and total."
+    workflow["test_fixtures"] = {
+        "O-100": {"order_id": "O-100", "total": 800},
+        "O-200": {"order_id": "O-200", "total": 12000},
+    }
+
+    config = AgentEvalConfig.model_validate(payload)
+
+    assert config.workflow.input_format == "JSON order with order_id and total."
+    assert config.workflow.test_fixtures["O-200"]["total"] == 12000
+
+
 def test_rejects_unsupported_schema_version() -> None:
     payload = _valid_payload()
     payload["schema_version"] = 2

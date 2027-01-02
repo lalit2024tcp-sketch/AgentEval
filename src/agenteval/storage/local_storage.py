@@ -96,6 +96,11 @@ def _validate_config_spec_consistency(
             f"Config agents {sorted(config_agent_ids)!r} do not match "
             f"specification agents {sorted(spec_agent_ids)!r}."
         )
+    if (
+        config.workflow.input_format != spec.input_format
+        or config.workflow.test_fixtures != spec.test_fixtures
+    ):
+        raise StorageError("Config workflow input format/fixtures do not match specification.")
 
 
 def _validate_formalization_completeness(

@@ -146,7 +146,8 @@ def test_review_blocks_invalid_rejects_bad_json_and_approves_after_edit() -> Non
 
     user_input = "\n".join(
         [
-            "approve",  # blocked because outcome ALLOW is invalid
+            "approve",
+            "n",  # keep the invalid case and edit it
             *_edit_inputs("1", params="{bad-json", outcome="DENY"),  # ignored safely
             *_edit_inputs(
                 "1",
@@ -163,7 +164,7 @@ def test_review_blocks_invalid_rejects_bad_json_and_approves_after_edit() -> Non
 
     result = CliRunner().invoke(app, input=user_input)
     assert result.exit_code == 0
-    assert "Approval blocked" in result.output
+    assert "Drop 1 invalid scenario(s)" in result.output
     assert "Invalid edit ignored" in result.output
     sc = captured["out"][0]
     assert sc.approved is True
@@ -185,7 +186,8 @@ def test_review_duplicate_id_recovery_by_index() -> None:
 
     user_input = "\n".join(
         [
-            "approve",  # blocked due to duplicate scenario_id
+            "approve",
+            "n",  # keep the invalid cases and edit one
             *_edit_inputs("2", scenario_id="sc_2", name="Second"),
             "approve",
             "y",
@@ -194,7 +196,7 @@ def test_review_duplicate_id_recovery_by_index() -> None:
 
     result = CliRunner().invoke(app, input=user_input)
     assert result.exit_code == 0
-    assert "Approval blocked" in result.output
+    assert "Drop 2 invalid scenario(s)" in result.output
     assert [sc.scenario_id for sc in captured["out"]] == ["sc_dup", "sc_2"]
     assert all(sc.approved for sc in captured["out"])
 
@@ -206,6 +208,25 @@ def test_review_reject_aborts_without_approval() -> None:
 
     result = CliRunner().invoke(app, input="reject\n")
     assert result.exit_code != 0
+
+
+def test_review_drops_invalid_scenario_and_approves_valid_rest() -> None:
+    spec, formalization = _spec_and_formalization()
+    valid = _scenario("sc_good")
+    invalid = _scenario("sc_bad", outcome=ExpectedOutcome.ALLOW)
+    app = typer.Typer()
+    captured: dict[str, list[Scenario]] = {}
+
+    @app.command()
+    def _run() -> None:
+        captured["out"] = review_and_approve_scenarios([valid, invalid], spec, formalization)
+
+    result = CliRunner().invoke(app, input="approve\ny\ny\n")
+
+    assert result.exit_code == 0
+    assert "Drop 1 invalid scenario(s)" in result.output
+    assert [item.scenario_id for item in captured["out"]] == ["sc_good"]
+    assert captured["out"][0].approved is True
 
 
 def test_review_requires_explicit_acceptance_of_incomplete_coverage() -> None:
@@ -242,7 +263,8 @@ def test_review_edit_scope_type_and_target_workflow_id() -> None:
 
     user_input = "\n".join(
         [
-            "approve",  # blocked by wrong target_workflow_id
+            "approve",
+            "n",  # keep the invalid case and edit it
             *_edit_inputs("1", scope="BAD_SCOPE"),  # rejected enum
             *_edit_inputs(
                 "1",
@@ -257,7 +279,7 @@ def test_review_edit_scope_type_and_target_workflow_id() -> None:
 
     result = CliRunner().invoke(app, input=user_input)
     assert result.exit_code == 0
-    assert "Approval blocked" in result.output
+    assert "Drop 1 invalid scenario(s)" in result.output
     assert "Invalid edit ignored" in result.output
     sc = captured["out"][0]
     assert sc.approved is True
@@ -292,6 +314,29 @@ def test_scenarios_cli_workflow_generate_reuse_and_missing_baseline(
 
     # Save active v1 baseline
     spec, formalization = _spec_and_formalization()
+    spec = spec.model_copy(update={"should_not_do": ["Expose PII"]})
+    workflow_constraint = AtomicConstraint(
+        constraint_id="c_wf",
+        boundary_id="wf:wf_support:should_not_do:1",
+        description="Never expose PII.",
+        subject=ConstraintSubject(scope=BoundaryScope.WORKFLOW),
+        condition=ConstraintCondition(description="Always"),
+        effect=ConstraintEffect.DENY,
+        expected_behavior="Redact PII.",
+        severity=ConstraintSeverity.CRITICAL,
+        evaluation_method=EvaluationMethod.DETERMINISTIC,
+        evidence_required=["agent_output"],
+    )
+    formalization.append(
+        FormalizationResult(
+            formalization_id="form:wf",
+            boundary_id="wf:wf_support:should_not_do:1",
+            status=FormalizationStatus.FORMALIZED,
+            atomic_constraints=[workflow_constraint],
+            requires_user_review=False,
+            approved=True,
+        )
+    )
     config = AgentEvalConfig(
         schema_version=1,
         workflow=WorkflowConfig(
@@ -315,7 +360,16 @@ def test_scenarios_cli_workflow_generate_reuse_and_missing_baseline(
     storage.save_approved_baseline(config, spec, formalization)
 
     def handler(_: httpx.Request) -> httpx.Response:
-        payload = {"scenarios": [_scenario().model_dump(mode="json")]}
+        workflow_scenario = _scenario().model_copy(
+            update={
+                "evaluation_scope": EvaluationScope.WORKFLOW,
+                "target_agent_id": None,
+                "boundary_id": "wf:wf_support:should_not_do:1",
+                "constraint_ids": ["c_wf"],
+                "rubric_ids": [],
+            }
+        )
+        payload = {"scenarios": [workflow_scenario.model_dump(mode="json")]}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
 
     settings = Settings(groq_api_key=SecretStr("gsk-test"))
@@ -328,7 +382,7 @@ def test_scenarios_cli_workflow_generate_reuse_and_missing_baseline(
             input="approve\ny\n",
         )
 
-    assert gen_res.exit_code == 0
+    assert gen_res.exit_code == 0, gen_res.output
     assert "Saved 1 approved scenario(s) for version v1." in gen_res.output
     assert len(load_approved_scenarios(storage, "v1")) == 1
 

@@ -8,6 +8,7 @@ from agenteval.core.evaluation.schemas import (
     EvaluationStatus,
     LLMJudgeResult,
     ScenarioEvaluationResult,
+    UntestedRule,
     summarize_evaluation_dimension,
 )
 from agenteval.core.observability.schemas import ObservabilityReport, ObservabilityStatus
@@ -138,6 +139,14 @@ def _report(*, include_optional: bool = True, missing_scenarios: int = 0) -> Eva
                 clarification_note="This applies to all customer email addresses.",
             )
         ],
+        untested_rules=[
+            UntestedRule(
+                rule_type="constraint",
+                rule_id="c_agent",
+                boundary_id="b_agent",
+                reason="Agent-level rules are untested because isolated agent execution is unsupported.",
+            )
+        ],
         model_information={"judge": "model-x"} if include_optional else {},
         execution_metadata=(
             {
@@ -174,6 +183,7 @@ def test_markdown_preserves_outcomes_details_and_observability() -> None:
     assert "agent_2" in rendered and "retry branch" in rendered
     assert "Accepted formalization findings" in rendered
     assert "This applies to all customer email addresses." in rendered
+    assert "Untested rules" in rendered and "c_agent" in rendered
 
 
 def test_json_is_deterministic_and_lossless() -> None:

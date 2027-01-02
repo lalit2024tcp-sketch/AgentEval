@@ -148,6 +148,16 @@ def format_markdown_report(report: EvaluationReport) -> str:
     else:
         lines.append("- None")
 
+    lines.extend(["", "## Untested rules"])
+    if report.untested_rules:
+        for rule in report.untested_rules:
+            lines.append(
+                f"- **{rule.rule_type} {rule.rule_id}** (boundary {rule.boundary_id}): "
+                f"{rule.reason}"
+            )
+    else:
+        lines.append("- None")
+
     lines.extend(["", "## Scenario outcomes"])
     if report.scenario_results:
         for scenario_result in report.scenario_results:

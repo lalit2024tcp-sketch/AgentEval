@@ -176,11 +176,12 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     http_client.close()
 
     assert result.exit_code == 0, result.output
-    assert "Saved approved baseline v1 and 6 approved scenario(s)." in result.output
+    assert "Saved approved baseline v1 and 1 approved scenario(s)." in result.output
+    assert call_idx == 14  # formalization requests plus one workflow scenario request
 
     baseline = LocalStorage(tmp_path).load_active_baseline()
     assert baseline.version_id == "v1"
-    assert len(load_approved_scenarios(LocalStorage(tmp_path), "v1")) == 6
+    assert len(load_approved_scenarios(LocalStorage(tmp_path), "v1")) == 1
     assert baseline.specification.version == "v1"
     assert len(baseline.formalization) == 6
     assert all(r.status == FormalizationStatus.FORMALIZED and r.approved for r in baseline.formalization)
@@ -195,15 +196,14 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     storage = LocalStorage(tmp_path)
     report_path, = (storage.root / "reports").glob("*.md")
     artifact = load_evaluation_artifact(storage, report_path.stem)
-    assert len(artifact.executions) == 12
+    assert len(artifact.executions) == 2
     assert {item.repetition_number for item in artifact.executions} == {1, 2}
     assert artifact.evaluation.status.value == "INCONCLUSIVE"
     assert artifact.evaluation.failed_scenarios == 0
     assert artifact.evaluation.inconclusive_scenarios > 0
     assert "INCONCLUSIVE" in report_path.read_text(encoding="utf-8")
-    assert "execution(s) failed" in run_v1.output
     assert "INCONCLUSIVE because evidence or execution limitations prevented evaluation" in run_v1.output
-    assert "isolated agent execution is unsupported" in run_v1.output
+    assert "isolated agent execution is unsupported" in report_path.read_text(encoding="utf-8")
 
     scenario_path = storage.versions_dir / "v1" / "scenarios.json"
     scenario_data = scenario_path.read_bytes()
@@ -258,7 +258,7 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     res_v2 = CliRunner().invoke(app, ["init", "--config", str(cfg_file)], input=update_input)
     http_client_v2.close()
     assert res_v2.exit_code == 0
-    assert "Saved approved baseline v2 and 6 approved scenario(s)." in res_v2.output
+    assert "Saved approved baseline v2 and 1 approved scenario(s)." in res_v2.output
 
     storage = LocalStorage(tmp_path)
     assert storage.load_active_baseline().version_id == "v2"
@@ -283,14 +283,14 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     assert res_write_fail.exit_code == 1
     assert "scenario persistence failed" in res_write_fail.output
     assert "Saved approved baseline" not in res_write_fail.output
-    assert storage.load_active_baseline().version_id == "v2"
-    assert storage.load_manifest().versions == ["v1", "v2"]
-    with pytest.raises(StorageError, match="not registered"):
-        storage.load_version("v3")
+    assert storage.load_active_baseline().version_id == "v3"
+    assert storage.load_manifest().versions == ["v1", "v2", "v3"]
+    assert not (storage.versions_dir / "v3" / "scenarios.json").exists()
 
     monkeypatch.setattr(storage_module, "atomic_write_text", original_write)
 
-    # Failed update (provider error) preserves v2 as active baseline
+    # Scenario persistence failure keeps the approved rules; a later provider failure does not
+    # create another baseline.
     def fail_handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(503, json={"error": "down"})
 
@@ -300,4 +300,4 @@ def test_cli_init_end_to_end_persists_approved_baseline(
     res_fail = CliRunner().invoke(app, ["init", "--config", str(cfg_file)], input=update_input)
     http_client_fail.close()
     assert res_fail.exit_code == 1
-    assert storage.load_active_baseline().version_id == "v2"
+    assert storage.load_active_baseline().version_id == "v3"

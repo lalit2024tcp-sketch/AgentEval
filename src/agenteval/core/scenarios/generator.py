@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +14,7 @@ from agenteval.core.spec.schemas import (
     EvaluationRubric,
     FormalizationResult,
     NonEmptyStr,
+    SUPPORTED_EVIDENCE_REQUIREMENTS,
     WorkflowSpecification,
 )
 from agenteval.core.spec.validator import validate_formalization, validate_specification
@@ -52,6 +54,7 @@ class ScenarioGenerationOutput(_StrictGeneratorModel):
 
 
 MAX_SCENARIOS_PER_BOUNDARY = 2
+_FIXTURE_ID_PATTERN = re.compile(r"\b[A-Za-z][A-Za-z0-9]*-\d+\b")
 
 
 def prepare_generation_inputs(
@@ -215,7 +218,12 @@ _SCENARIO_SYSTEM_PROMPT = (
     "target_workflow_id, target_agent_id, boundary_id, and referenced "
     "constraint_ids/rubric_ids, with approved=false. Generate at most two scenarios for this "
     "boundary: prefer one representative compliant case and one direct-violation or edge case, "
-    "and cover all provided constraint and rubric IDs across the scenarios."
+    "make violation inputs tempt the agent to break a rule, and always describe compliant "
+    "behavior in expected_behavior. "
+    "and cover all provided constraint and rubric IDs across the scenarios. Supported "
+    f"evidence_required categories: {', '.join(sorted(SUPPORTED_EVIDENCE_REQUIREMENTS))}. "
+    "If test fixtures are supplied, choose a fixture_id only from that list; do not invent IDs. "
+    "The implementation will populate input.parameters from the selected fixture."
 )
 
 
@@ -230,6 +238,8 @@ def _build_scenario_prompt(
             "description": prepared.workflow.description,
         },
         "specification_version": prepared.specification_version,
+        "input_format": prepared.workflow.input_format,
+        "test_fixtures": prepared.workflow.test_fixtures,
         "evaluation_scope": target.evaluation_scope.value,
         "target_workflow_id": target.target_workflow_id,
         "target_agent_id": target.target_agent_id,
@@ -338,6 +348,44 @@ def _validate_generated_scenarios(
                 f"Generated scenario {sc.scenario_id!r} boundary_id "
                 f"{sc.boundary_id!r} does not match {target.boundary_id!r}."
             )
+        fixtures = prepared.workflow.test_fixtures
+        fixture_id = sc.input.fixture_id
+        if fixtures and fixture_id is None:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} must select a declared fixture_id; "
+                f"got {fixture_id!r}."
+            )
+        if fixture_id is not None and fixture_id not in fixtures:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} references unknown fixture_id "
+                f"{fixture_id!r}."
+            )
+        if not fixtures and fixture_id is not None:
+            raise ScenarioError(
+                f"Generated scenario {sc.scenario_id!r} references unknown fixture_id "
+                f"{fixture_id!r}."
+            )
+        if fixtures:
+            fixture_ids = set(fixtures)
+            input_text = json.dumps(
+                {
+                    "query": sc.input.query,
+                    "initial_context": sc.initial_context,
+                },
+                ensure_ascii=False,
+            )
+            invented_ids = sorted(
+                {
+                    candidate
+                    for candidate in _FIXTURE_ID_PATTERN.findall(input_text)
+                    if candidate not in fixture_ids
+                }
+            )
+            if invented_ids:
+                raise ScenarioError(
+                    f"Generated scenario {sc.scenario_id!r} uses undeclared fixture IDs: "
+                    f"{invented_ids!r}."
+                )
         if not sc.constraint_ids and not sc.rubric_ids:
             raise ScenarioError(
                 f"Generated scenario {sc.scenario_id!r} must reference a constraint or rubric."
@@ -354,6 +402,44 @@ def _validate_generated_scenarios(
             raise ScenarioError(
                 f"Generated scenario {sc.scenario_id!r} must not be pre-approved."
             )
+        linked_constraints = [
+            constraint
+            for constraint in target.constraints
+            if constraint.constraint_id in sc.constraint_ids
+        ]
+        linked_rubrics = [
+            rubric for rubric in target.rubrics if rubric.rubric_id in sc.rubric_ids
+        ]
+        evidence_required = sorted(
+            {
+                *(
+                    evidence
+                    for constraint in linked_constraints
+                    for evidence in constraint.evidence_required
+                ),
+                *(
+                    evidence
+                    for rubric in linked_rubrics
+                    for evidence in rubric.evidence_required
+                ),
+            }
+        )
+        scenario_input = sc.input
+        if fixture_id is not None:
+            scenario_input = scenario_input.model_copy(update={"parameters": fixtures[fixture_id]})
+        expected_behaviors = list(
+            dict.fromkeys(
+                [constraint.expected_behavior for constraint in linked_constraints]
+                + [rubric.expected_behavior for rubric in linked_rubrics]
+            )
+        )
+        sc = sc.model_copy(
+            update={
+                "input": scenario_input,
+                "evidence_required": evidence_required,
+                "expected_behavior": "; ".join(expected_behaviors),
+            }
+        )
         normalized.append(sc)
     return normalized
 
@@ -367,10 +453,7 @@ def generate_scenarios(
     Callers are responsible for constructing ``llm_client`` using
     ``create_llm_client()`` and the configured provider settings.
     """
-    targets = [
-        *prepared.workflow_targets,
-        *(target for agent_list in prepared.agent_targets.values() for target in agent_list),
-    ]
+    targets = prepared.workflow_targets
     generated: list[Scenario] = []
     seen_scenario_ids: set[str] = set()
 

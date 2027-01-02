@@ -231,6 +231,16 @@ def validate_scenario(
 
     if scenario.input.query is None and not scenario.input.parameters:
         errors.append("Scenario input must provide a query or parameters.")
+    fixtures = specification.test_fixtures
+    fixture_id = scenario.input.fixture_id
+    if fixture_id is not None and fixture_id not in fixtures:
+        errors.append(f"Scenario references unknown fixture_id {fixture_id!r}.")
+    elif fixtures and fixture_id is None:
+        errors.append("Scenario must select a declared fixture_id.")
+    elif fixture_id is not None and scenario.input.parameters != fixtures[fixture_id]:
+        errors.append(
+            f"Scenario input.parameters must match declared fixture {fixture_id!r}."
+        )
     if not scenario.constraint_ids and not scenario.rubric_ids:
         errors.append("Scenario must reference at least one constraint_id or rubric_id.")
 

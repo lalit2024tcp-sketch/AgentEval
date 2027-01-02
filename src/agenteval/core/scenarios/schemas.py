@@ -1,9 +1,12 @@
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from agenteval.core.spec.schemas import NonEmptyStr
+from agenteval.core.spec.schemas import (
+    NonEmptyStr,
+    validate_evidence_requirements,
+)
 
 
 class EvaluationScope(StrEnum):
@@ -36,6 +39,7 @@ class ScenarioInput(_StrictScenarioModel):
     """Flexible structured input payload for a workflow or targeted agent scenario."""
 
     query: NonEmptyStr | None = None
+    fixture_id: NonEmptyStr | None = None
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -66,6 +70,8 @@ class Scenario(_StrictScenarioModel):
     evidence_required: list[NonEmptyStr] = Field(min_length=1)
     approved: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    _validate_evidence = field_validator("evidence_required")(validate_evidence_requirements)
 
 
 class ScenarioValidationResult(_StrictScenarioModel):

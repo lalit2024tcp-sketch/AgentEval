@@ -1,5 +1,5 @@
 import re
-from typing import Annotated, Literal
+from typing import Any, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -40,6 +40,8 @@ class WorkflowConfig(_StrictConfigModel):
     framework: Literal["langgraph"]
     entrypoint: NonEmptyStr
     agents: list[AgentConfig] = Field(min_length=1)
+    input_format: NonEmptyStr | None = None
+    test_fixtures: dict[NonEmptyStr, dict[str, Any]] = Field(default_factory=dict)
 
     @field_validator("entrypoint")
     @classmethod

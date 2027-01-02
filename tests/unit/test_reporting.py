@@ -290,6 +290,31 @@ def test_report_includes_version_references_metadata_and_separate_verdicts() -> 
     assert report.observability_report.limitations == ["One workflow path was not instrumented."]
 
 
+def test_report_marks_agent_level_rules_untested() -> None:
+    spec = _spec()
+    constraint = spec.agents[0].boundaries[0].constraints[0]
+    formalization = [
+        FormalizationResult(
+            formalization_id="form:b_1",
+            boundary_id="b_1",
+            status=FormalizationStatus.FORMALIZED,
+            atomic_constraints=[constraint],
+            requires_user_review=False,
+            approved=True,
+        )
+    ]
+
+    report = _generate(
+        _scenario(),
+        _result(EvaluationStatus.PASS),
+        specification=spec,
+        formalization=formalization,
+    )
+
+    assert [rule.rule_id for rule in report.untested_rules] == ["c_1"]
+    assert "isolated agent execution is unsupported" in report.untested_rules[0].reason
+
+
 @pytest.mark.parametrize(
     ("scenario", "config", "message"),
     [

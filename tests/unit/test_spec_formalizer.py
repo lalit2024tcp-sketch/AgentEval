@@ -265,7 +265,7 @@ def test_extract_atomic_constraints_rejects_mismatched_ownership() -> None:
                     "expected_behavior": "Only read tools called.",
                     "severity": "HIGH",
                     "evaluation_method": "DETERMINISTIC",
-                    "evidence_required": ["tool_call_events"],
+                    "evidence_required": ["tool_call"],
                 }
             ]
         }

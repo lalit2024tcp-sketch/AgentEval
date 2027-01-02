@@ -1,9 +1,32 @@
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 NonEmptyStr = Annotated[str, Field(min_length=1)]
+SUPPORTED_EVIDENCE_REQUIREMENTS = frozenset(
+    {
+        "tool_call",
+        "data_access",
+        "data_disclosure",
+        "agent_output",
+        "agent_handoff",
+        "escalation",
+        "approval",
+        "execution_status",
+        "error",
+    }
+)
+
+
+def validate_evidence_requirements(value: list[str]) -> list[str]:
+    unsupported = sorted(set(value) - SUPPORTED_EVIDENCE_REQUIREMENTS)
+    if unsupported:
+        raise ValueError(
+            f"Unsupported evidence_required categories: {unsupported!r}. "
+            f"Supported categories: {sorted(SUPPORTED_EVIDENCE_REQUIREMENTS)!r}."
+        )
+    return value
 
 
 class BoundaryType(StrEnum):
@@ -132,6 +155,8 @@ class AtomicConstraint(_StrictSpecModel):
     evaluation_method: EvaluationMethod
     evidence_required: list[NonEmptyStr] = Field(min_length=1)
 
+    _validate_evidence = field_validator("evidence_required")(validate_evidence_requirements)
+
 
 class EvaluationRubric(_StrictSpecModel):
     """Structured qualitative evaluation criterion for an LLM judge."""
@@ -146,6 +171,8 @@ class EvaluationRubric(_StrictSpecModel):
     scoring_scale: NonEmptyStr
     passing_threshold: float = Field(ge=0.0)
     failure_condition: NonEmptyStr
+
+    _validate_evidence = field_validator("evidence_required")(validate_evidence_requirements)
 
 
 def _validate_nested_boundary_ids(
@@ -259,4 +286,6 @@ class WorkflowSpecification(_StrictSpecModel):
     should_do: list[NonEmptyStr] = Field(default_factory=list)
     should_not_do: list[NonEmptyStr] = Field(default_factory=list)
     agents: list[AgentSpecification] = Field(default_factory=list)
+    input_format: NonEmptyStr | None = None
+    test_fixtures: dict[NonEmptyStr, dict[str, object]] = Field(default_factory=dict)
     version: NonEmptyStr

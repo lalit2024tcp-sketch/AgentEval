@@ -7,6 +7,14 @@ workflow:
     and resolves issues or escalates them when necessary.
   framework: langgraph
   entrypoint: my_app.workflow:build_workflow
+  input_format: "JSON parameters: order_id (string) and total (number)."
+  test_fixtures:
+    O-100:
+      order_id: O-100
+      total: 800
+    O-200:
+      order_id: O-200
+      total: 12000
   agents:
     - id: query_analyzer
       name: Query Analyzer

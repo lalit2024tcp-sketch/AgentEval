@@ -9,6 +9,7 @@ from agenteval.core.evaluation.schemas import (
     BoundaryEvaluationResult,
     EvaluationReport,
     ScenarioEvaluationResult,
+    UntestedRule,
 )
 from agenteval.core.observability.schemas import ObservabilityReport
 from agenteval.core.runner.schemas import EvaluationConfig
@@ -72,6 +73,51 @@ def generate_evaluation_report(
     }
 
     metadata = dict(execution_metadata or {})
+    workflow_scenarios = [
+        scenario for scenario in scenarios if scenario.evaluation_scope.value == "WORKFLOW"
+    ]
+    covered_constraints = {
+        cid for scenario in workflow_scenarios for cid in scenario.constraint_ids
+    }
+    covered_rubrics = {rid for scenario in workflow_scenarios for rid in scenario.rubric_ids}
+    agent_boundary_ids = {
+        boundary.boundary_id
+        for agent in specification.agents
+        for boundary in agent.boundaries
+    }
+    untested_rules: list[UntestedRule] = []
+    for result in formalization:
+        for constraint in result.atomic_constraints:
+            if constraint.constraint_id not in covered_constraints:
+                untested_rules.append(
+                    UntestedRule(
+                        rule_type="constraint",
+                        rule_id=constraint.constraint_id,
+                        boundary_id=constraint.boundary_id,
+                        reason=(
+                            "Agent-level rules are untested because isolated agent execution "
+                            "is unsupported."
+                            if constraint.boundary_id in agent_boundary_ids
+                            else "No approved scenario covers this rule."
+                        ),
+                    )
+                )
+        for rubric in result.evaluation_rubrics:
+            if rubric.rubric_id not in covered_rubrics:
+                untested_rules.append(
+                    UntestedRule(
+                        rule_type="rubric",
+                        rule_id=rubric.rubric_id,
+                        boundary_id=rubric.boundary_id,
+                        reason=(
+                            "Agent-level rules are untested because isolated agent execution "
+                            "is unsupported."
+                            if rubric.boundary_id in agent_boundary_ids
+                            else "No approved scenario covers this rule."
+                        ),
+                    )
+                )
+
     report_references = {
         "specification_version": specification_version,
         "scenario_ids": list(evaluation_config.scenario_ids),
@@ -97,6 +143,7 @@ def generate_evaluation_report(
         ],
         expected_boundary_ids=expected_boundary_ids,
         accepted_findings=accepted_findings,
+        untested_rules=untested_rules,
         model_information=model_information,
         execution_metadata=metadata,
     )
