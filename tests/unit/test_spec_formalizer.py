@@ -515,8 +515,77 @@ def test_detect_ambiguities_and_conflicts_rejects_unknown_references() -> None:
 
     with httpx.Client(transport=httpx.MockTransport(mismatch_ref_handler)) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        with pytest.raises(IntegrationError, match="is not cited"):
+        with pytest.raises(IntegrationError, match="belongs to unknown boundary"):
             detect_ambiguities_and_conflicts(prepared, [_sample_constraint()], client)
+
+
+def test_analysis_adds_known_constraint_owner_to_cross_boundary_finding() -> None:
+    boundaries_by_agent = {
+        "triage": [BoundaryType.SYSTEM],
+        "resolver": [BoundaryType.SYSTEM, BoundaryType.TOOL],
+    }
+    agents = [
+        AgentSpecification(
+            agent_id=agent_id,
+            name=agent_id.title(),
+            role=agent_id,
+            description=f"{agent_id} agent.",
+            boundaries=[
+                BoundarySpecification(
+                    boundary_id=f"agent:{agent_id}:{boundary_type.value.lower()}",
+                    boundary_type=boundary_type,
+                    description=f"{boundary_type.value} boundary.",
+                    scope=BoundaryScope.AGENT,
+                    owner_agent_id=agent_id,
+                )
+                for boundary_type in boundary_types
+            ],
+        )
+        for agent_id, boundary_types in boundaries_by_agent.items()
+    ]
+    prepared = prepare_formalization_inputs(
+        WorkflowSpecification(
+            workflow_id="wf_support",
+            name="Support Workflow",
+            description="Handles customer support.",
+            should_do=["Resolve requests safely."],
+            agents=agents,
+            version="v1",
+        )
+    )
+    constraint = _sample_constraint().model_copy(
+        update={
+            "constraint_id": "resolver-tool-002",
+            "boundary_id": "agent:resolver:tool",
+            "subject": ConstraintSubject(scope=BoundaryScope.AGENT, agent_id="resolver"),
+        }
+    )
+    settings = Settings(groq_api_key=SecretStr("gsk-test"))
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        payload = {
+            "ambiguities": [
+                {
+                    "description": "The two agent policies may overlap.",
+                    "clarification_question": "Which policy applies?",
+                    "boundary_ids": ["agent:triage:system", "agent:resolver:system"],
+                    "constraint_ids": ["resolver-tool-002"],
+                }
+            ],
+            "assumptions": [],
+            "conflicts": [],
+        }
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
+        client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
+        analysis = detect_ambiguities_and_conflicts(prepared, [constraint], client)
+
+    assert analysis.ambiguities[0].boundary_ids == [
+        "agent:triage:system",
+        "agent:resolver:system",
+        "agent:resolver:tool",
+    ]
 
 
 def _rubric_payload(rubric_id: str = "r_1", boundary_id: str = "b_data") -> dict[str, object]:

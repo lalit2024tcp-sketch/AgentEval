@@ -481,7 +481,9 @@ _ANALYSIS_SYSTEM_PROMPT = (
     "missing implementation detail is an ambiguity or assumption, not a conflict. Never silently "
     "override workflow-level prohibitions or "
     "automatically resolve conflicts. Return JSON with 'ambiguities', 'assumptions', and "
-    "'conflicts', citing only the provided boundary_ids and constraint_ids."
+    "'conflicts', citing only the provided boundary_ids and constraint_ids. For every cited "
+    "constraint_id, also cite its owning boundary_id; for cross-boundary findings, cite all "
+    "affected boundary_ids and every associated constraint_id."
 )
 
 
@@ -525,30 +527,41 @@ def _validate_finding_references(
     analysis: AmbiguityConflictAnalysis,
     known_boundary_ids: set[str],
     constraint_boundary_by_id: dict[str, str],
-) -> None:
-    findings: list[AmbiguityFinding | AssumptionFinding | ConflictFinding] = [
-        *analysis.ambiguities,
-        *analysis.assumptions,
-        *analysis.conflicts,
-    ]
-    for finding in findings:
-        for boundary_id in finding.boundary_ids:
-            if boundary_id not in known_boundary_ids:
-                raise IntegrationError(
-                    f"Analysis finding references unknown boundary_id: {boundary_id!r}"
-                )
-        cited_boundaries = set(finding.boundary_ids)
-        for constraint_id in finding.constraint_ids:
-            owner_boundary_id = constraint_boundary_by_id.get(constraint_id)
-            if owner_boundary_id is None:
-                raise IntegrationError(
-                    f"Analysis finding references unknown constraint_id: {constraint_id!r}"
-                )
-            if owner_boundary_id not in cited_boundaries:
-                raise IntegrationError(
-                    f"Analysis finding constraint_id {constraint_id!r} belongs to boundary "
-                    f"{owner_boundary_id!r}, which is not cited in {finding.boundary_ids!r}."
-                )
+) -> AmbiguityConflictAnalysis:
+    def normalize_collection(
+        findings: Sequence[AmbiguityFinding | AssumptionFinding | ConflictFinding],
+    ) -> list[AmbiguityFinding | AssumptionFinding | ConflictFinding]:
+        normalized = []
+        for finding in findings:
+            for boundary_id in finding.boundary_ids:
+                if boundary_id not in known_boundary_ids:
+                    raise IntegrationError(
+                        f"Analysis finding references unknown boundary_id: {boundary_id!r}"
+                    )
+            cited_boundaries = list(dict.fromkeys(finding.boundary_ids))
+            for constraint_id in finding.constraint_ids:
+                owner_boundary_id = constraint_boundary_by_id.get(constraint_id)
+                if owner_boundary_id is None:
+                    raise IntegrationError(
+                        f"Analysis finding references unknown constraint_id: {constraint_id!r}"
+                    )
+                if owner_boundary_id not in known_boundary_ids:
+                    raise IntegrationError(
+                        f"Analysis finding constraint_id {constraint_id!r} belongs to unknown "
+                        f"boundary {owner_boundary_id!r}."
+                    )
+                if owner_boundary_id not in cited_boundaries:
+                    cited_boundaries.append(owner_boundary_id)
+            normalized.append(finding.model_copy(update={"boundary_ids": cited_boundaries}))
+        return normalized
+
+    return analysis.model_copy(
+        update={
+            "ambiguities": normalize_collection(analysis.ambiguities),
+            "assumptions": normalize_collection(analysis.assumptions),
+            "conflicts": normalize_collection(analysis.conflicts),
+        }
+    )
 
 
 def detect_ambiguities_and_conflicts(
@@ -567,8 +580,7 @@ def detect_ambiguities_and_conflicts(
         user_prompt=_build_analysis_prompt(prepared, constraints),
         response_model=AmbiguityConflictAnalysis,
     )
-    _validate_finding_references(analysis, known_boundary_ids, constraint_boundary_by_id)
-    return analysis
+    return _validate_finding_references(analysis, known_boundary_ids, constraint_boundary_by_id)
 
 
 _RUBRIC_SYSTEM_PROMPT = (
