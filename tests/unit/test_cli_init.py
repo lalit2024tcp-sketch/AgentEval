@@ -15,7 +15,12 @@ from agenteval.cli.init import (
     run_init,
 )
 from agenteval.cli.main import app as cli_app
-from agenteval.core.config.schemas import AgentConfig, AgentEvalConfig, WorkflowConfig
+from agenteval.core.config.schemas import (
+    AgentConfig,
+    AgentEvalConfig,
+    WorkflowConfig,
+    WorkflowEventConfig,
+)
 from agenteval.core.config.settings import Settings
 from agenteval.core.exceptions import ScenarioError, SpecificationError
 from agenteval.core.llm import LLMProvider, create_llm_client
@@ -124,6 +129,39 @@ def test_build_specification_preserves_declared_input_fixtures() -> None:
 
     assert spec.input_format == "JSON order parameters."
     assert spec.test_fixtures["O-100"]["total"] == 800
+
+
+def test_build_specification_converts_config_events_to_spec_declarations() -> None:
+    config = _sample_config()
+    config = config.model_copy(
+        update={
+            "workflow": config.workflow.model_copy(
+                update={
+                    "events": [
+                        WorkflowEventConfig(
+                            event_type="DATA_ACCESS", action="READ", resource="orders"
+                        )
+                    ]
+                }
+            )
+        }
+    )
+    spec = build_workflow_specification(
+        config,
+        should_do=["Read orders."],
+        should_not_do=[],
+        agent_boundaries={
+            "researcher": {
+                boundary_type: f"{boundary_type.value} rule."
+                for boundary_type in BoundaryType
+            }
+        },
+    )
+
+    assert len(spec.events) == 1
+    assert spec.events[0].event_type == "DATA_ACCESS"
+    assert spec.events[0].action.value == "READ"
+    assert spec.events[0].resource == "orders"
 
 
 def test_collect_init_inputs_supports_review_edit_and_confirm() -> None:

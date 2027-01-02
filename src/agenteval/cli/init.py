@@ -93,7 +93,7 @@ def build_workflow_specification(
         agents=agents,
         input_format=config.workflow.input_format,
         test_fixtures=config.workflow.test_fixtures,
-        events=config.workflow.events,
+        events=[event.model_dump(mode="json") for event in config.workflow.events],
         version=version,
     )
     return validate_specification(spec)
