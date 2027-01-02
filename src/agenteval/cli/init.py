@@ -93,6 +93,7 @@ def build_workflow_specification(
         agents=agents,
         input_format=config.workflow.input_format,
         test_fixtures=config.workflow.test_fixtures,
+        events=config.workflow.events,
         version=version,
     )
     return validate_specification(spec)
@@ -496,6 +497,21 @@ def _display_scenario_review(
             f"{sc.evaluation_scope.value}): {sc.name}"
         )
         typer.echo(f"  Description: {sc.description}")
+        constraints_by_id = {
+            item.constraint_id: item
+            for result in formalization or ()
+            for item in result.atomic_constraints
+        }
+        for constraint_id in sc.constraint_ids:
+            constraint = constraints_by_id.get(constraint_id)
+            if constraint is not None:
+                typer.echo(
+                    f"  Constraint {constraint_id}: action={constraint.condition.action}, "
+                    f"resource={constraint.condition.resource!r}, "
+                    f"condition={constraint.condition.description!r}"
+                )
+        if any(constraints_by_id.get(cid) for cid in sc.constraint_ids):
+            typer.echo("  Note: the deterministic evaluator checks action/resource and ignores condition.")
         typer.echo(f"  Expected ({sc.expected_outcome.value}): {sc.expected_behavior}")
         if res.constraint_coverage:
             typer.echo(f"  Constraints covered: {res.constraint_coverage}")

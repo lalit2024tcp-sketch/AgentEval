@@ -17,8 +17,10 @@ from agenteval.core.scenarios.schemas import Scenario
 from agenteval.core.scenarios.validator import validate_scenario
 from agenteval.core.spec.schemas import (
     AcceptedFormalizationFinding,
+    EVENT_BACKED_ACTIONS,
     FormalizationResult,
     WorkflowSpecification,
+    constraint_has_declared_event,
 )
 
 
@@ -88,18 +90,29 @@ def generate_evaluation_report(
     untested_rules: list[UntestedRule] = []
     for result in formalization:
         for constraint in result.atomic_constraints:
-            if constraint.constraint_id not in covered_constraints:
+            is_agent_rule = constraint.boundary_id in agent_boundary_ids
+            missing_declared_event = (
+                constraint.condition.action is None
+                or (
+                    constraint.condition.action in EVENT_BACKED_ACTIONS
+                    and not constraint_has_declared_event(constraint, specification.events)
+                )
+            )
+            if constraint.constraint_id not in covered_constraints or missing_declared_event:
+                if missing_declared_event:
+                    reason = "No declared workflow event matches this constraint's action/resource pair."
+                    if is_agent_rule:
+                        reason += "; isolated agent execution is unsupported."
+                elif constraint.boundary_id in agent_boundary_ids:
+                    reason = "Agent-level rules are untested because isolated agent execution is unsupported."
+                else:
+                    reason = "No approved scenario covers this rule."
                 untested_rules.append(
                     UntestedRule(
                         rule_type="constraint",
                         rule_id=constraint.constraint_id,
                         boundary_id=constraint.boundary_id,
-                        reason=(
-                            "Agent-level rules are untested because isolated agent execution "
-                            "is unsupported."
-                            if constraint.boundary_id in agent_boundary_ids
-                            else "No approved scenario covers this rule."
-                        ),
+                        reason=reason,
                     )
                 )
         for rubric in result.evaluation_rubrics:

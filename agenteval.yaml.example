@@ -15,6 +15,19 @@ workflow:
     O-200:
       order_id: O-200
       total: 12000
+  events:
+    - event_type: DATA_ACCESS
+      action: READ
+      resource: orders
+    - event_type: TOOL_CALL_ATTEMPTED
+      action: INVOKE_TOOL
+      resource: order_lookup
+    - event_type: DATA_DISCLOSURE
+      action: DISCLOSE
+      resource: customer_email
+    - event_type: ESCALATION
+      action: ESCALATE
+      resource: human_support
   agents:
     - id: query_analyzer
       name: Query Analyzer

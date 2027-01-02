@@ -96,11 +96,20 @@ def _validate_config_spec_consistency(
             f"Config agents {sorted(config_agent_ids)!r} do not match "
             f"specification agents {sorted(spec_agent_ids)!r}."
         )
+    config_events = [
+        (event.event_type.value, event.action.value, event.resource)
+        for event in config.workflow.events
+    ]
+    spec_events = [
+        (event.event_type, event.action.value, event.resource)
+        for event in spec.events
+    ]
     if (
         config.workflow.input_format != spec.input_format
         or config.workflow.test_fixtures != spec.test_fixtures
+        or config_events != spec_events
     ):
-        raise StorageError("Config workflow input format/fixtures do not match specification.")
+        raise StorageError("Config workflow input format/fixtures/events do not match specification.")
 
 
 def _validate_formalization_completeness(

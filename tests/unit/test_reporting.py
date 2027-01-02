@@ -22,6 +22,7 @@ from agenteval.core.scenarios.schemas import (
 from agenteval.core.spec.schemas import (
     AgentSpecification,
     AtomicConstraint,
+    BoundaryAction,
     BoundaryScope,
     BoundarySpecification,
     BoundaryType,
@@ -313,6 +314,40 @@ def test_report_marks_agent_level_rules_untested() -> None:
 
     assert [rule.rule_id for rule in report.untested_rules] == ["c_1"]
     assert "isolated agent execution is unsupported" in report.untested_rules[0].reason
+
+
+def test_report_marks_event_constraint_untested_without_declared_action_resource_pair() -> None:
+    spec = _spec()
+    constraint = spec.agents[0].boundaries[0].constraints[0].model_copy(
+        update={
+            "condition": ConstraintCondition(
+                description="When asked.",
+                action=BoundaryAction.DISCLOSE,
+                resource="customer_email",
+            )
+        }
+    )
+    boundary = spec.agents[0].boundaries[0].model_copy(update={"constraints": [constraint]})
+    agent = spec.agents[0].model_copy(update={"boundaries": [boundary]})
+    spec = spec.model_copy(update={"agents": [agent]})
+    formalization = [
+        FormalizationResult(
+            formalization_id="form:b_1",
+            boundary_id="b_1",
+            status=FormalizationStatus.FORMALIZED,
+            atomic_constraints=[constraint],
+            requires_user_review=False,
+            approved=True,
+        )
+    ]
+    report = _generate(
+        _scenario(),
+        _result(EvaluationStatus.PASS),
+        specification=spec,
+        formalization=formalization,
+    )
+    assert [rule.rule_id for rule in report.untested_rules] == ["c_1"]
+    assert "No declared workflow event matches" in report.untested_rules[0].reason
 
 
 @pytest.mark.parametrize(

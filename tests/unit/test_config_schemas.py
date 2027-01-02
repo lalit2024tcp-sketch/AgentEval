@@ -51,11 +51,27 @@ def test_config_accepts_input_format_and_named_fixtures() -> None:
         "O-100": {"order_id": "O-100", "total": 800},
         "O-200": {"order_id": "O-200", "total": 12000},
     }
+    workflow["events"] = [
+        {"event_type": "DATA_ACCESS", "action": "READ", "resource": "orders"}
+    ]
 
     config = AgentEvalConfig.model_validate(payload)
 
     assert config.workflow.input_format == "JSON order with order_id and total."
     assert config.workflow.test_fixtures["O-200"]["total"] == 12000
+    assert config.workflow.events[0].resource == "orders"
+
+
+def test_config_rejects_duplicate_workflow_event_declarations() -> None:
+    payload = _valid_payload()
+    workflow = payload["workflow"]
+    assert isinstance(workflow, dict)
+    workflow["events"] = [
+        {"event_type": "DATA_ACCESS", "action": "READ", "resource": "orders"},
+        {"event_type": "DATA_ACCESS", "action": "READ", "resource": "orders"},
+    ]
+    with pytest.raises(ValidationError, match="Duplicate workflow event"):
+        AgentEvalConfig.model_validate(payload)
 
 
 def test_rejects_unsupported_schema_version() -> None:

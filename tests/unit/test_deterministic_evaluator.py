@@ -128,6 +128,24 @@ def test_deterministic_inconclusive_on_missing_or_partial_observability_or_unsup
     )
 
 
+def test_deny_without_resource_does_not_match_every_event() -> None:
+    event = ExecutionEvent(
+        event_id="evt_hit",
+        execution_id="exec_1",
+        scenario_id="sc_1",
+        timestamp=NOW,
+        event_type=ExecutionEventType.TOOL_CALL_ATTEMPTED,
+        action=BoundaryAction.INVOKE_TOOL,
+        resource="delete_db",
+    )
+    execution = _exec_result().model_copy(update={"events": [event]})
+    result = evaluate_deterministic_constraint(
+        _constraint(resource=None), execution, collect_evidence(execution), observability_report=_obs()
+    )
+    assert result.status == EvaluationStatus.INCONCLUSIVE
+    assert "No resource is declared" in result.actual_condition
+
+
 def test_deterministic_escalate_allow_and_obs_eval_id_mismatch() -> None:
     res = _exec_result()
     c_esc = _constraint(

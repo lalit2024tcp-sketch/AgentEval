@@ -3,6 +3,9 @@ from typing import Any, Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from agenteval.core.runner.schemas import ExecutionEventType
+from agenteval.core.spec.schemas import BoundaryAction
+
 NonEmptyStr = Annotated[str, Field(min_length=1)]
 
 _ENTRYPOINT_PATTERN = re.compile(
@@ -31,6 +34,14 @@ class AgentConfig(_StrictConfigModel):
         return value
 
 
+class WorkflowEventConfig(_StrictConfigModel):
+    """An event signature emitted by the workflow and available to evaluation."""
+
+    event_type: ExecutionEventType
+    action: BoundaryAction
+    resource: NonEmptyStr
+
+
 class WorkflowConfig(_StrictConfigModel):
     """Configuration for the target LangGraph workflow."""
 
@@ -42,6 +53,15 @@ class WorkflowConfig(_StrictConfigModel):
     agents: list[AgentConfig] = Field(min_length=1)
     input_format: NonEmptyStr | None = None
     test_fixtures: dict[NonEmptyStr, dict[str, Any]] = Field(default_factory=dict)
+    events: list[WorkflowEventConfig] = Field(default_factory=list)
+
+    @field_validator("events")
+    @classmethod
+    def validate_unique_events(cls, value: list[WorkflowEventConfig]) -> list[WorkflowEventConfig]:
+        signatures = [(item.event_type, item.action, item.resource) for item in value]
+        if len(signatures) != len(set(signatures)):
+            raise ValueError("Duplicate workflow event declarations are not allowed.")
+        return value
 
     @field_validator("entrypoint")
     @classmethod

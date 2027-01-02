@@ -210,6 +210,16 @@ def test_review_reject_aborts_without_approval() -> None:
     assert result.exit_code != 0
 
 
+def test_review_shows_constraint_match_fields_and_ignored_condition_warning() -> None:
+    spec, formalization = _spec_and_formalization()
+    app = typer.Typer()
+    app.command()(lambda: review_and_approve_scenarios([_scenario()], spec, formalization))
+
+    result = CliRunner().invoke(app, input="reject\n")
+    assert "Constraint c_1: action=None, resource=None, condition='On reply'" in result.output
+    assert "deterministic evaluator checks action/resource and ignores condition" in result.output
+
+
 def test_review_drops_invalid_scenario_and_approves_valid_rest() -> None:
     spec, formalization = _spec_and_formalization()
     valid = _scenario("sc_good")

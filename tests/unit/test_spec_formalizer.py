@@ -30,6 +30,7 @@ from agenteval.core.spec.schemas import (
     ConstraintSubject,
     EvaluationMethod,
     FormalizationStatus,
+    WorkflowEventDeclaration,
     WorkflowSpecification,
 )
 
@@ -358,15 +359,20 @@ def test_identify_constraint_actions_associates_valid_enum_values_and_prompt_con
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(payload)}}]})
 
     settings = Settings(groq_api_key=SecretStr("gsk-test"))
+    workflow = _workflow_spec(should_do=["Read orders"], should_not_do=[], boundaries=[])
+    workflow = workflow.model_copy(update={
+        "events": [WorkflowEventDeclaration(event_type="DATA_DISCLOSURE", action=BoundaryAction.DISCLOSE, resource="email")]
+    })
     with httpx.Client(transport=httpx.MockTransport(handler)) as http_client:
         client = create_llm_client(LLMProvider.GROQ, settings, http_client=http_client)
-        result = identify_constraint_actions([constraint], client)
+        result = identify_constraint_actions([constraint], client, workflow)
 
     assert "Subject scope: AGENT" in prompts_seen[0]
     assert "Subject agent_id: researcher" in prompts_seen[0]
     assert "Subject role: Research Agent" in prompts_seen[0]
     assert "Condition resource: email" in prompts_seen[0]
     assert "Condition trigger: user_query" in prompts_seen[0]
+    assert "DATA_DISCLOSURE, DISCLOSE, email" in prompts_seen[0]
     assert len(result) == 1
     assert result[0].condition.action == BoundaryAction.DISCLOSE
     assert result[0].condition.action_category == BoundaryActionCategory.INFORMATION

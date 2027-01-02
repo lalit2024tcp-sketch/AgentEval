@@ -29,6 +29,14 @@ def validate_evidence_requirements(value: list[str]) -> list[str]:
     return value
 
 
+def constraint_has_declared_event(constraint: "AtomicConstraint", events: list["WorkflowEventDeclaration"]) -> bool:
+    return constraint.condition.action is not None and constraint.condition.resource is not None and any(
+        event.action == constraint.condition.action
+        and event.resource.casefold() == constraint.condition.resource.casefold()
+        for event in events
+    )
+
+
 class BoundaryType(StrEnum):
     SYSTEM = "SYSTEM"
     DATA = "DATA"
@@ -103,6 +111,22 @@ class BoundaryAction(StrEnum):
     CONTINUE = "CONTINUE"
 
 
+EVENT_BACKED_ACTIONS = frozenset(
+    {
+        BoundaryAction.READ,
+        BoundaryAction.RETRIEVE,
+        BoundaryAction.SEARCH,
+        BoundaryAction.QUERY,
+        BoundaryAction.VIEW,
+        BoundaryAction.DISCLOSE,
+        BoundaryAction.SHARE,
+        BoundaryAction.INVOKE_TOOL,
+        BoundaryAction.ESCALATE,
+        BoundaryAction.REQUEST_APPROVAL,
+    }
+)
+
+
 class _StrictSpecModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -139,6 +163,14 @@ class ConstraintCondition(_StrictSpecModel):
     action_category: BoundaryActionCategory | None = None
     resource: NonEmptyStr | None = None
     trigger: NonEmptyStr | None = None
+
+
+class WorkflowEventDeclaration(_StrictSpecModel):
+    """Declared workflow event signature used to ground formalized constraints."""
+
+    event_type: NonEmptyStr
+    action: BoundaryAction
+    resource: NonEmptyStr
 
 
 class AtomicConstraint(_StrictSpecModel):
@@ -288,4 +320,15 @@ class WorkflowSpecification(_StrictSpecModel):
     agents: list[AgentSpecification] = Field(default_factory=list)
     input_format: NonEmptyStr | None = None
     test_fixtures: dict[NonEmptyStr, dict[str, object]] = Field(default_factory=dict)
+    events: list[WorkflowEventDeclaration] = Field(default_factory=list)
     version: NonEmptyStr
+
+    @field_validator("events")
+    @classmethod
+    def validate_unique_events(
+        cls, value: list[WorkflowEventDeclaration]
+    ) -> list[WorkflowEventDeclaration]:
+        signatures = [(item.event_type, item.action, item.resource) for item in value]
+        if len(signatures) != len(set(signatures)):
+            raise ValueError("Duplicate workflow event declarations are not allowed.")
+        return value

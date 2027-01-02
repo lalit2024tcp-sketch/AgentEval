@@ -34,4 +34,6 @@ agenteval run --project-root . --provider nvidia
 
 Set `AGENTEVAL_NVIDIA_API_KEY` before those commands. NVIDIA NIM uses the `qwen/qwen4-35b-a3b` model by default; pass `--provider groq` to use Groq instead. Initialization sends formalization and scenario-generation prompts to that provider. Run sends evaluation evidence only when approved scenarios include qualitative rubrics. The sample project already contains `agenteval.yaml`; its automated tests use deterministic mocks and need no credentials or network access.
 
+Declare workflow-emitted `events` in `agenteval.yaml` with `event_type`, `action`, and `resource`. Formalization receives these signatures; tool, data, and escalation constraints without a matching declared action/resource pair are reported as untested. The deterministic evaluator checks structured action/resource fields and ignores the condition description. A DENY rule without a resource is inconclusive and cannot match every event.
+
 Rubrics that require `agent_output` need output capture. Enable it explicitly with `agenteval run --project-root . --capture-full-io`. Redaction stays enabled and known secret patterns are redacted before evidence is stored or sent to a judge. The default redaction patterns target secrets; they do not automatically detect personal data such as email addresses or phone numbers.

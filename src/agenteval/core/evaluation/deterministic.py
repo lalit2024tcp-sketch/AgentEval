@@ -115,6 +115,14 @@ def evaluate_deterministic_constraint(
             [],
         )
 
+    if constraint.effect == ConstraintEffect.DENY and not constraint.condition.resource:
+        return _result(
+            EvaluationStatus.INCONCLUSIVE,
+            "No resource is declared for this DENY constraint.",
+            "A DENY rule without a resource cannot safely match workflow events.",
+            [],
+        )
+
     required_types: list[EvidenceType] = []
     for req in constraint.evidence_required:
         mapped = _SUPPORTED_EVIDENCE_REQUIREMENTS.get(req.strip().lower())
